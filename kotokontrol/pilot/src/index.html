@@ -251,15 +251,19 @@ function drawFloor(cam) {
 // ---------- box ----------
 const BW = 360, BD = 180, BH = 220;
 function bp(X, Y, Z) { return [X * (1 - 0.2 * Y / BD), -Z - Y * 0.45]; }
-const printC = mk(460, 250);
-function buildPrint() {
-  const c = printC.getContext('2d'); const save = ctx; ctx = c;
+const printC = mk(460, 250), printBad = mk(460, 250);
+function buildPrint() { buildPrintOn(printC, '#21A366', 'КОРОБКА', 'ОДОБРЕНО', 76); buildPrintOn(printBad, '#D93A40', 'ТОВАР', 'БРАК', 104); }
+function buildPrintOn(cv, color, top, main, mainSize) {
+  const c = cv.getContext('2d'); const save = ctx; ctx = c;
   ctx.save(); ctx.translate(230, 125);
-  ctx.strokeStyle = '#21A366'; ctx.fillStyle = '#21A366'; ctx.lineWidth = 12;
+  ctx.strokeStyle = color; ctx.fillStyle = color; ctx.lineWidth = 12;
   rrect(-215, -110, 430, 220, 28); ctx.stroke();
   ctx.lineWidth = 4; rrect(-196, -91, 392, 182, 18); ctx.stroke();
-  ctx.font = '800 44px Rubik'; ctx.textAlign = 'center'; ctx.fillText('КОРОБКА', 0, -30);
-  ctx.font = '800 76px Rubik'; ctx.fillText('ОДОБРЕНО', 0, 52);
+  ctx.font = '800 44px Rubik'; ctx.textAlign = 'center'; ctx.fillText(top, 0, -30);
+  ctx.font = `800 ${mainSize}px Rubik`;
+  const mw = ctx.measureText(main).width;
+  if (mw > 350) { mainSize *= 350 / mw; ctx.font = `800 ${mainSize}px Rubik`; }
+  ctx.fillText(main, 0, 30 + mainSize * 0.36);
   ctx.restore();
   // worn ink
   ctx.globalCompositeOperation = 'destination-out';
@@ -489,7 +493,12 @@ function drawVestaHead(v) {
   const lx = v.look[0] * 7, ly = v.look[1] * 6;
   const browY = -556 - (v.expr === 'surprised' ? 14 : 0);
   ctx.strokeStyle = HAIR; ctx.lineWidth = 6; ctx.lineCap = 'round';
-  for (const sx of [-1, 1]) { ctx.beginPath(); ctx.arc(sx * 50, browY + 22, 22, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6); ctx.stroke(); }
+  for (const sx of [-1, 1]) {
+    ctx.beginPath();
+    if (v.expr === 'sad') { ctx.moveTo(sx * 28, browY - 4); ctx.lineTo(sx * 72, browY + 12); }
+    else ctx.arc(sx * 50, browY + 22, 22, -Math.PI / 2 - 0.6, -Math.PI / 2 + 0.6);
+    ctx.stroke();
+  }
   for (const sx of [-1, 1]) {
     const ex = sx * 50, ey = -503;
     if (v.expr === 'bliss') {
@@ -522,6 +531,8 @@ function drawVestaHead(v) {
   } else if (v.expr === 'focus') {
     ctx.beginPath(); ctx.arc(-4, my - 8, 16, 0.4, Math.PI - 0.6); ctx.stroke();
     ell(10, my + 6, 8, 7); fillStroke('#FF7A8A', 4);
+  } else if (v.expr === 'sad') {
+    ctx.beginPath(); ctx.arc(0, my + 16, 18, Math.PI + 0.55, 2 * Math.PI - 0.55); ctx.stroke();
   } else {
     ctx.beginPath(); ctx.arc(0, my - 14, 22, 0.45, Math.PI - 0.45); ctx.stroke();
   }
@@ -1037,6 +1048,110 @@ function renderFrame(i, sub = SUB) {
   octx.globalAlpha = 1;
 }
 function renderAt(t, sub = SUB) { renderFrame(t * FPS, sub); }
+
+// ---------- character sheet (?sheet=1) ----------
+function vBase(x, y, extra) {
+  return Object.assign({ x, y, s: 0.95, lean: 0, hop: 0, sq: 0, tilt: 0, expr: 'smile', look: [0, 0], blink: 0,
+    handA: [-95, -215], handB: [95, -215], handAw: null, handBw: null, itemA: null, snip: 0.5, between: null }, extra || {});
+}
+function cBase(x, y, extra) {
+  return Object.assign({ pose: 'sit', x, y, s: 1, rot: 0, t: 0.4, earFlat: 0, squint: 0, blink: 0, pupil: 0.35, lookX: 0, glow: 0, whisk: 0,
+    walk: 1.2, walkAmp: 1, wiggle: 0, headRot: 0, rimPaws: 1, leftPaw: 1, stampPaw: null }, extra || {});
+}
+function label(str, x, y) { text(str, x, y, 38, { fill: '#5A4A63' }); }
+function cellBg(x, y, w, h) { rrect(x, y, w, h, 34); ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.fill(); }
+function drawSheet() {
+  out.width = 2400; out.height = 3060; ctx = octx;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#FFF4E6'; ctx.fillRect(0, 0, 2400, 3060);
+  text('Веста и Уголёк', 1200, 130, 96, { font: 'Rubik', weight: 800, fill: OUTLINE });
+  text('Лист персонажей · временный дизайн, до вашей аватарки', 1200, 200, 40, { fill: '#8A7A93' });
+  // row A: Vesta poses
+  const ay = 1010, cw = 390, ax0 = 30;
+  const poses = [
+    ['Стоит', vBase(0, 0, { expr: 'smile', look: [0, 0.2] })],
+    ['Посылка!', vBase(0, 0, { expr: 'wow', handA: [-175, -500], handB: [175, -500] })],
+    ['Режет скотч', vBase(0, 0, { expr: 'focus', look: [-1, 0.7], lean: -0.05, handA: [-118, -300], itemA: 'scissors', handB: [98, -232] })],
+    ['Обнимает товар', vBase(0, 0, { expr: 'bliss', tilt: 0.1 })],
+    ['Эй!', vBase(0, 0, { expr: 'surprised', look: [-1, 0.6], handA: [-150, -520], handB: [95, -215] })],
+    ['Разочарование', vBase(0, 0, { expr: 'sad', blink: 0.4, look: [0, 0.8], handA: [-70, -170], handB: [70, -170], tilt: -0.06 })],
+  ];
+  poses.forEach(([name, v], i) => {
+    const cx = ax0 + cw * i + cw / 2;
+    cellBg(ax0 + cw * i + 8, 250, cw - 16, 840);
+    v.x = cx; v.y = ay;
+    ctx.save(); shadow(cx, ay + 6, 110, 20, 0.18); ctx.restore();
+    if (name === 'Обнимает товар') {
+      const it = { x: cx - 10, y: ay - 300, rot: -0.04, s: 0.9 };
+      v.handAw = [it.x - 92, it.y + 10]; v.handBw = [it.x + 92, it.y + 10];
+      v.between = () => drawItem(it, 0);
+    }
+    drawVesta(v);
+    label(name, cx, 1070);
+  });
+  // row B: Vesta faces
+  const by = 1460, fw = 2340 / 7;
+  ['smile', 'open', 'wow', 'focus', 'bliss', 'surprised', 'sad'].forEach((e, i) => {
+    const cx = 30 + fw * i + fw / 2;
+    cellBg(30 + fw * i + 8, 1120, fw - 16, 440);
+    ctx.save(); ctx.translate(cx, by + 520 * 0.82 - 50); ctx.scale(0.82, 0.82);
+    drawVestaHead(vBase(0, 0, { expr: e, blink: e === 'sad' ? 0.4 : 0, look: e === 'focus' ? [-1, 0.7] : [0, 0.1] }));
+    ctx.restore();
+    label({ smile: 'улыбка', open: 'радость', wow: 'восторг', focus: 'сосредоточена', bliss: 'блаженство', surprised: 'удивление', sad: 'грусть' }[e], cx, 1535);
+  });
+  // row C: Ugolek
+  const cy = 2130, cw2 = 390;
+  const cats = [
+    ['Инспектор', cBase(0, 0, { pose: 'sit', pupil: 0.3 })],
+    ['Подозрение', cBase(0, 0, { pose: 'sit', squint: 0.8, lookX: 0.6 })],
+    ['Громко! Уши назад', cBase(0, 0, { pose: 'sit', earFlat: 1, squint: 0.5 })],
+    ['Коробка! Восторг', cBase(0, 0, { pose: 'sit', pupil: 1, glow: 0.4 })],
+    ['Крадётся', cBase(0, 0, { pose: 'crouch', s: 0.82, lookX: 1, pupil: 0.6 })],
+    ['Прыжок', cBase(0, 0, { pose: 'leap', s: 0.8, pupil: 1, earFlat: 0.3, rot: -0.18 })],
+  ];
+  cats.forEach(([name, c], i) => {
+    const cx = 30 + cw2 * i + cw2 / 2;
+    cellBg(30 + cw2 * i + 8, 1590, cw2 - 16, 640);
+    c.x = name === 'Крадётся' ? cx - 50 : cx; c.y = name === 'Прыжок' ? cy - 200 : cy;
+    if (c.pose !== 'leap') shadow(c.x + (c.pose === 'crouch' ? 20 : 0), cy + 4, 120, 18, 0.18);
+    drawCat(c);
+    label(name, cx, 2205);
+  });
+  // row D: box states, stamps, props
+  const dy = 2780;
+  cellBg(38, 2260, 2324, 760);
+  const b1 = { x: 260, y: dy, rot: 0, sx: 0.85, sy: 0.85, open: 0, cut: 0, print: 0, printScale: 1, splat: 0, glow: 0, t: 0 };
+  drawBoxBack(b1); drawBoxFront(b1); label('Посылка', 260, 2990);
+  const b2 = Object.assign({}, b1, { x: 660, open: 1, cut: 1, print: 1, splat: 1 });
+  const cIn = cBase(660, dy - 44, { pose: 'box', s: 0.77, pupil: 0.45, squint: 0.75 });
+  drawBoxBack(b2); drawCat(cIn); drawBoxFront(b2); drawRimPaws(cIn, b2, 0); label('Уголёк в коробке', 660, 2990);
+  ctx.save(); ctx.translate(1120, 2520); ctx.rotate(-0.06); ctx.scale(0.8, 0.8); ctx.drawImage(printC, -230, -125); ctx.restore();
+  ctx.save(); ctx.translate(1120, 2800); ctx.rotate(0.05); ctx.scale(0.8, 0.8); ctx.drawImage(printBad, -230, -125); ctx.restore();
+  label('Печати ОТК', 1120, 2990);
+  // stamp tool
+  ctx.save(); ctx.translate(1520, 2560); ctx.scale(1.4, 1.4);
+  rrect(-74, 52, 148, 40, 8); fillStroke('#8B5A2B', 4); rrect(-80, 88, 160, 18, 6); fillStroke('#21A366', 4);
+  rrect(-16, 10, 32, 46, 10); fillStroke('#B07A47', 4); ell(0, 4, 32, 26); fillStroke('#C48A52', 4);
+  ctx.restore();
+  drawItem({ x: 1520, y: 2850, rot: -0.05, s: 0.8 }, 0);
+  label('Штамп и товар', 1520, 2990);
+  // price tag + bubble
+  ctx.save(); ctx.translate(2010, 2470); ctx.rotate(-0.03);
+  rrect(-300, -62, 600, 124, 62); fillStroke('#FFFDF7', 6);
+  {
+    const parts = [['N сом', 50, '#E5484D'], [' · Pinduoduo · ', 40, OUTLINE], ['N дней', 46, '#2B9A73']];
+    const ws = parts.map(([str, sz]) => { ctx.font = `900 ${sz}px Nunito`; return ctx.measureText(str).width; });
+    let x = -ws.reduce((a, b) => a + b, 0) / 2;
+    parts.forEach(([str, sz, col], i) => { text(str, x + ws[i] / 2, 17, sz, { fill: col }); x += ws[i]; });
+  }
+  ctx.restore();
+  ctx.save(); ctx.translate(2010, 2710);
+  ctx.beginPath(); ctx.ellipse(0, 0, 200, 100, 0, 0, TAU); ctx.moveTo(-60, 80); ctx.lineTo(-130, 170); ctx.lineTo(-10, 96);
+  fillStroke('#FFFFFF', 7); ell(0, 0, 194, 94); ctx.fillStyle = '#FFFFFF'; ctx.fill();
+  text('Посылка!', 0, 24, 72, { fill: '#E5484D' });
+  ctx.restore();
+  label('Ценник и облачко', 2010, 2990);
+}
 window.renderFrame = renderFrame; window.renderAt = renderAt;
 window.ready = (async () => {
   await document.fonts.load('900 40px Nunito', 'ПОСЫЛКА!Ёё·');
@@ -1044,6 +1159,7 @@ window.ready = (async () => {
   await document.fonts.ready;
   buildBackground(); buildPrint();
   const q = new URLSearchParams(location.search);
+  if (q.has('sheet')) { drawSheet(); return true; }
   if (q.has('t')) renderAt(parseFloat(q.get('t')), 1);
   else if (!q.has('norender')) {
     const t0 = performance.now();
