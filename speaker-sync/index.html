@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SpeakerSync — колонки в одном узле</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <h1>SpeakerSync</h1>
+    <p class="sub">Колонки JBL разных поколений играют один звук синхронно — без Connect+ и PartyBoost.</p>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <div id="unsupported" class="banner bad" hidden>
+    Этот браузер не умеет направлять звук на выбранное устройство. Откройте страницу в Chrome или Edge
+    (версия 110+) на компьютере с Windows, macOS или Linux.
+  </div>
+
+  <section class="card" id="s-speakers">
+    <h2><span class="n">1</span> Колонки</h2>
+    <p class="hint">
+      Сначала подключите каждую колонку к компьютеру по Bluetooth <b>как обычную аудиоколонку</b>
+      (не гарнитуру), затем добавьте её сюда. Режимы JBL Connect+ / PartyBoost на колонках выключите.
+    </p>
+    <div id="speakers" class="speakers"></div>
+    <div class="row">
+      <button id="btn-add" class="btn primary">+ Добавить колонку</button>
+      <button id="btn-perm" class="btn" title="Браузер покажет названия устройств только после разрешения микрофона">Показать названия устройств</button>
+    </div>
+  </section>
+
+  <section class="card" id="s-source">
+    <h2><span class="n">2</span> Источник звука</h2>
+    <div class="tabs" role="tablist">
+      <button class="tab on" data-mode="files" role="tab">Файлы</button>
+      <button class="tab" data-mode="live" role="tab">Звук вкладки</button>
+      <button class="tab" data-mode="click" role="tab">Тест-щелчок</button>
+    </div>
+
+    <div class="panel" data-panel="files">
+      <label class="btn file">Выбрать аудиофайлы
+        <input id="file-input" type="file" accept="audio/*" multiple hidden>
+      </label>
+      <ol id="playlist" class="playlist"></ol>
+      <p class="hint">Лучший режим: звук точно планируется по общему времени, дрейф часов колонок
+        подправляется на лету.</p>
+    </div>
+
+    <div class="panel" data-panel="live" hidden>
+      <p class="hint">
+        Откройте музыку (YouTube, Spotify Web и т. п.) в соседней вкладке, нажмите «Захватить» и в окне
+        выберите <b>эту вкладку → «Поделиться звуком вкладки»</b>. Оригинальная вкладка замолчит, звук
+        пойдёт на все колонки. Только для музыки: видео будет отставать от звука на задержку колонок.
+      </p>
+      <button id="btn-live" class="btn primary">Захватить звук вкладки</button>
+      <span id="live-state" class="muted"></span>
+    </div>
+
+    <div class="panel" data-panel="click" hidden>
+      <p class="hint">
+        Щелчок раз в секунду на всех колонках сразу. Если слышите «двойной» щелчок — подстройте
+        задержку отстающей колонки кнопками ± в её карточке.
+      </p>
+    </div>
+  </section>
+
+  <section class="card" id="s-sync">
+    <h2><span class="n">3</span> Синхронизация</h2>
+    <p class="hint">
+      Поставьте микрофон (ноутбука или телефона-в-ноутбук) <b>туда, где слушаете</b>, сделайте потише
+      фоновые звуки и нажмите «Авто-калибровка». Приложение по очереди «щёлкнет» каждой колонкой
+      (чирп ~0,3 с, 3 круга), измерит задержки и выровняет их. Займёт около <span id="cal-sec">20</span> секунд.
+    </p>
+    <div class="row">
+      <label class="field">Микрофон
+        <select id="mic"><option value="">по умолчанию</option></select>
+      </label>
+    </div>
+    <div class="row">
+      <button id="btn-cal" class="btn primary">Авто-калибровка</button>
+      <button id="btn-verify" class="btn">Проверить результат</button>
+      <button id="btn-reset" class="btn ghost">Сбросить задержки</button>
+    </div>
+    <div id="progress" class="progress" hidden><div></div></div>
+    <p id="cal-msg" class="muted" role="status"></p>
+    <div id="results"></div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Как это устроено и чего ждать</summary>
+      <div class="prose">
+        <p><b>Почему колонки не играют вместе сами.</b> Connect+, PartyBoost и старый JBL Connect — это
+          закрытые протоколы связи колонок друг с другом, между поколениями они несовместимы. Общее у всех
+          колонок одно — обычный Bluetooth-звук (A2DP). Поэтому звук раздаёт не колонка, а компьютер:
+          он подключён к каждой отдельно.</p>
+        <p><b>Что мешает.</b> У каждой колонки своя задержка (кодек, буфер, поколение — от ~80 до ~400 мс),
+          а часы устройств идут чуть по-разному. Без выравнивания получится эхо.</p>
+        <p><b>Что делает приложение.</b> Играет один и тот же звук на N выходов, измеряет задержку каждого
+          микрофоном (согласованный фильтр по чирпу), задерживает «быстрые» колонки до «медленной» и
+          следит за дрейфом: на лету меняет скорость воспроизведения на сотые доли процента (на слух
+          незаметно).</p>
+        <p><b>Ограничения.</b> Задержка Bluetooth может «уплывать» после переподключения или смены
+          нагрузки — тогда перекалибруйте (10 секунд). Нужен компьютер с Bluetooth-адаптером, который
+          держит 2–4 аудиоустройства одновременно. Пауза и перемотка срабатывают с задержкой самой
+          медленной колонки. Телефоны так не умеют: Android/iOS не подключают несколько A2DP-колонок.</p>
+      </div>
+    </details>
+  </section>
+</main>
+
+<footer class="transport" id="transport">
+  <div class="wrap bar">
+    <button id="btn-play" class="btn primary round" aria-label="Играть">▶</button>
+    <span id="t-cur" class="time">0:00</span>
+    <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Перемотка">
+    <span id="t-dur" class="time">0:00</span>
+    <label class="vol">🔊<input id="master" type="range" min="0" max="100" value="80" aria-label="Общая громкость"></label>
+  </div>
+</footer>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
