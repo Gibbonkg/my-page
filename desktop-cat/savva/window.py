@@ -5,7 +5,7 @@ import math
 import time
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QWidget
 
 from . import win32
@@ -94,6 +94,22 @@ class CatWindow(QWidget):
                 p.setPen(QColor("#E0342B"))
                 p.scale(1.4, 1.4)
                 p.drawText(QPointF(-3 * k, 0), "!")
+            elif kind == "?":
+                p.setPen(QColor("#3E7BD6"))
+                p.scale(1.3, 1.3)
+                p.drawText(QPointF(-4 * k, 0), "?")
+            elif kind == "note":
+                p.setPen(QColor("#B5539B"))
+                p.drawText(QPointF(0, 0), "♪")
+            elif kind == "anger":  # «💢» — красная злая отметка
+                pen = QPen(QColor("#E0342B"))
+                pen.setWidthF(2.6 * k)
+                pen.setCapStyle(Qt.RoundCap)
+                p.setPen(pen)
+                r = 6 * k
+                for sx, sy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):
+                    p.drawLine(QPointF(sx * r * 0.35, sy * r), QPointF(sx * r * 0.35, sy * r * 0.35))
+                    p.drawLine(QPointF(sx * r, sy * r * 0.35), QPointF(sx * r * 0.35, sy * r * 0.35))
             p.restore()
 
         if b.bubble:
@@ -128,3 +144,44 @@ class CatWindow(QWidget):
             self.brain.pet()
         self._press = None
         self._dragging = False
+
+
+class ToyWindow(QWidget):
+    """Окошко для клубка, мухи или миски."""
+    UNITS = 70
+
+    def __init__(self, toy):
+        flags = (Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+                 | Qt.WindowDoesNotAcceptFocus | Qt.NoDropShadowWindowHint)
+        super().__init__(None, flags)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.toy = toy
+        side = int(self.UNITS * toy.k)
+        self.setFixedSize(side, side)
+
+    def _anchor(self):
+        return self.width() / 2, self.height() * 0.7
+
+    def sync(self):
+        ax, ay = self._anchor()
+        self.move(int(round(self.toy.x - ax)), int(round(self.toy.y - ay)))
+        self.update()
+
+    def keep_on_top(self):
+        if self.isVisible():
+            win32.set_topmost(int(self.winId()))
+
+    def paintEvent(self, _event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        ax, ay = self._anchor()
+        p.translate(ax, ay)
+        p.scale(self.toy.k, self.toy.k)
+        self.toy.draw(p)
+        p.end()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.toy.poke()

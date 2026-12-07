@@ -134,6 +134,7 @@ class World:
         self.segments: list[Segment] = []
         self.work_areas: list[Rect] = []
         self.bounds: Rect = (0, 0, 1920, 1080)
+        self.toys: list = []  # клубки, мухи, миски (см. toys.py)
 
     # ------------------------------------------------------------ build
     def rebuild(self, work_areas: list[Rect], windows: list[tuple[int, Rect]], cat_room: float):

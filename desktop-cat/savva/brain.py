@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import math
 import random
+from collections import deque
 
 from . import win32
 from .art import Pose
@@ -17,11 +18,15 @@ from .world import Segment, World, same_segment as _same
 G = 2300.0             # ускорение свободного падения, px/с² при k=1
 SPEED = {              # условных единиц в секунду (× k = px/с)
     "walk": 55, "run": 175, "chase": 200, "explore": 130, "climb": 55,
+    "zoomies": 330, "flee": 230, "go": 110, "play": 160, "hunt": 70, "seek": 90,
 }
 MOVING = set(SPEED)
+TARGETED = {"go", "play", "hunt", "seek"}   # идут к цели и сами останавливаются
+FAST = {"run", "chase", "explore", "zoomies", "flee", "play", "tailchase"}
 STRIDE = 46.0          # длина шага в условных единицах (для анимации лап)
 HEAD = {               # где голова в локальных координатах позы
     "stand": (38, -64), "sit": (12, -70), "type": (12, -70), "sleep": (24, -24), "loaf": (26, -40),
+    "groom": (12, -70), "stretch": (32, -24),
     "air": (38, -62), "fall": (26, -66), "dangle": (0, -80),
 }
 SCRUFF = 98            # шкирка над лапами, единиц (за неё держим кота)
@@ -85,6 +90,30 @@ class CatBrain:
         self._seen_presses = getattr(activity, "total_presses", 0)
         self._sleep_keys = 0
 
+        # потребности 0..1
+        self.hunger = 0.25
+        self.energy = 0.9
+        self.affection = 0.6
+        # эмоции и занятия
+        self.angry_until = 0.0
+        self.love_until = 0.0
+        self.bdur = 2.0            # полная длительность текущего занятия
+        self.queue: list[tuple[str, float]] = []
+        self.resume: tuple[str, float] | None = None
+        self.halt = False
+        self.target = None          # игрушка или миска, к которой идём
+        self.swat_t = 0.0
+        self.swats = 0
+        self.zoom_t = 0.0
+        self.zoom_hops = 0
+        self._pets: deque[float] = deque(maxlen=12)
+        self._shakes: deque[float] = deque(maxlen=12)
+        self._last_swing_sign = 0
+        self._beg_timer = 30.0
+        self._seek_timer = 60.0
+        self._jump_cd = 0.0
+        self._note_t = 0.0
+
     # ================================================================ публичное
     def spawn_drop(self, x: float, y: float):
         """Появиться: упасть сверху в точке (x, y)."""
@@ -97,6 +126,7 @@ class CatBrain:
         self.t += dt
         self._track_cursor(dt, cursor)
         self._animate(dt)
+        self._needs(dt)
         if self.mode == "surface":
             self._surface(dt)
         elif self.mode == "air":
@@ -135,12 +165,34 @@ class CatBrain:
         vy = max(-2600.0, min(2600.0, self.drag_vy))
         thrown = math.hypot(vx, vy) > 600
         self._start_air(vx, vy, "fall" if thrown else "jump", grab=True)
+        if self.t < self.angry_until:
+            self.queue = [("hiss", 1.2), ("flee", 2.0)]
 
     def pet(self):
         """Погладили (клик без перетаскивания)."""
         if self.behavior == "sleep":
             self._set("sit", 3.0)
             self.say("Мяу?", 1.4)
+            return
+        self._pets.append(self.t)
+        recent = sum(1 for t in self._pets if self.t - t < 6.0)
+        on_floor = self.mode == "surface" and self.seg is not None and self.seg.is_floor
+        if recent >= 6:  # затискали
+            self._pets.clear()
+            self.affection = max(0.0, self.affection - 0.1)
+            self.angry_until = self.t + 4.0
+            self._spawn("anger", dx=16, dy=-26, life=1.2, still=True)
+            self.say("Хватит!", 1.4)
+            if on_floor:
+                self.queue = [("flee", 2.0)]
+                self._set("hiss", 1.0)
+            return
+        self.affection = min(1.0, self.affection + 0.12)
+        if self.affection > 0.85:
+            self.love_until = self.t + 2.5
+        if on_floor and self.affection > 0.6 and self.rng.random() < 0.35:
+            self._set("knead", 3.5)
+            self.happy_until = self.t + 3.5
             return
         self.happy_until = self.t + 2.6
         for i in range(3):
@@ -150,6 +202,9 @@ class CatBrain:
             self._set("pet", 2.6)
 
     def feed(self):
+        """Покормили «с руки» (без миски)."""
+        self.hunger = max(0.0, self.hunger - 0.5)
+        self.love_until = self.t + 2.0
         self.happy_until = self.t + 3.0
         self.say("Ням!", 1.5)
         for i in range(2):
@@ -160,6 +215,25 @@ class CatBrain:
             self._set("sleep", self.rng.uniform(60, 180))
         elif self.mode == "surface":
             self._let_go()
+
+    def notice_toy(self, toy):
+        """Появилась игрушка/миска: бросить скучные дела и заняться ей."""
+        if self.mode != "surface" or self.behavior in ("sleep", "eat", "hiss", "flee") or self.seg is None:
+            return
+        if not self.seg.is_floor:
+            return
+        if toy.kind == "bowl":
+            self._start_target("go", toy, 25)
+        elif toy.kind == "fly" and self.rng.random() < 0.85:
+            self._start_target("hunt", toy, 20)
+        elif toy.kind == "ball" and self.rng.random() < 0.85:
+            self._start_target("play", toy, 25)
+
+    def status(self) -> str:
+        h = "сытый" if self.hunger < 0.35 else ("не против перекусить" if self.hunger < 0.75 else "голодный!")
+        e = "бодрый" if self.energy > 0.6 else ("спокойный" if self.energy > 0.25 else "сонный")
+        a = "любит тебя" if self.affection > 0.7 else ("доволен" if self.affection > 0.35 else "скучает")
+        return f"{h}, {e}, {a}"
 
     def say(self, text: str, duration: float = 1.5):
         self.bubble = text
@@ -189,7 +263,11 @@ class CatBrain:
                 return "sleep"
             if b == "loaf":
                 return "loaf"
-            if b in ("sit", "pet", "stare"):
+            if b == "knead":
+                return "type"
+            if b in ("groom", "stretch"):
+                return b
+            if b in ("sit", "pet", "stare", "yawn", "curious", "beg") or (b == "hunt" and self.halt):
                 return "sit"
         return "stand"
 
@@ -202,8 +280,35 @@ class CatBrain:
             if self.behavior == "crouch":
                 p.squash = 0.55
                 p.ears_back = 0.3
+        b = self.behavior
+        if kind == "stand":
+            if self.halt and b in TARGETED:
+                p.stride = 0.0
+            if b == "tailchase":
+                p.stride, p.wide_eyes = 1.0, True
+            if b == "eat":
+                p.head_down = 1.0
+                p.blink = 1.0
+                p.mouth = "open" if math.sin(self.t * 12) > 0 else "smile"
+            if b == "hiss":
+                p.puff, p.ears_back, p.mouth = 1.0, 1.0, "open"
+            if self.swat_t > 0:
+                p.swat = min(1.0, self.swat_t / 0.12)
+                p.wide_eyes = True
+            if b == "zoomies":
+                p.wide_eyes, p.ears_back = True, 0.4
         if kind == "type":
             p.paw = self.paw
+        if kind == "groom":
+            p.blink, p.tilt, p.tongue = 1.0, -10.0, math.sin(self.t * 9) > -0.2
+        if kind == "stretch":
+            p.blink, p.yawn = 1.0, 0.6
+        if b == "yawn":
+            prog = 1.0 - max(0.0, self.btime) / max(0.1, self.bdur)
+            p.yawn = math.sin(math.pi * prog)
+            p.blink = 1.0 if p.yawn > 0.3 else p.blink
+        if b == "curious":
+            p.tilt, p.ears_back = -16.0, 0.15
         if kind == "air":
             p.vy = self.vy / (900.0 * self.k)
         if kind == "dangle":
@@ -216,14 +321,35 @@ class CatBrain:
             p.mouth = "open"
         if self.t < self.startle_until:
             p.wide_eyes, p.ears_back, p.mouth, p.happy = True, 1.0, "open", False
-        if self.behavior == "chase" or self.pounce:
+        if self.behavior in ("chase", "hunt") or self.pounce:
             p.wide_eyes = True
+        if b == "knead":
+            p.happy = True
+        # настроение на морде
+        if self.t < self.angry_until or b == "hiss":
+            p.mood, p.happy = "angry", False
+            p.ears_back = max(p.ears_back, 0.8)
+        elif self.t < self.love_until:
+            p.mood = "love"
+        elif b == "sleep":
+            pass
+        elif self.hunger > 0.75 or b == "beg":
+            p.mood = "sad"
+            p.ears_back = max(p.ears_back, 0.45)
+        elif self.energy < 0.25 and b not in FAST:
+            p.mood = "sleepy"
+        elif b in ("loaf", "knead") and self.affection > 0.6:
+            p.mood = "smug"
         p.look = self._look()
         return p
 
     def _look(self) -> tuple[float, float]:
         hx, hy = self.head_world()
-        dx, dy = self.cursor[0] - hx, self.cursor[1] - hy
+        tx, ty = self.cursor
+        if self.target is not None and getattr(self.target, "alive", False) and \
+                self.behavior in ("hunt", "play", "go", "eat", "crouch", "air"):
+            tx, ty = self.target.x, self.target.y - self.target.radius
+        dx, dy = tx - hx, ty - hy
         a = math.radians(self.angle)
         lx = dx * math.cos(a) + dy * math.sin(a)
         ly = -dx * math.sin(a) + dy * math.cos(a)
@@ -238,6 +364,17 @@ class CatBrain:
     def _set(self, behavior: str, duration: float):
         self.behavior = behavior
         self.btime = duration
+        self.bdur = duration
+        self.halt = False
+        if behavior == "zoomies":
+            self.zoom_t = 0.6
+        if behavior == "curious":
+            self._spawn("?", dx=18, dy=-30, life=1.6, still=True)
+
+    def _start_target(self, behavior: str, toy, duration: float):
+        self.target = toy
+        self.swats = 0
+        self._set(behavior, duration)
 
     def _attach(self, seg: Segment, s: float, keep_rect: bool = False):
         old_owner = self.seg.owner if self.seg is not None else None
@@ -251,7 +388,20 @@ class CatBrain:
             self.owner_rect = win32.window_rect(seg.owner)
 
     def _speed(self) -> float:
+        if self.halt:
+            return 0.0
         return SPEED.get(self.behavior, 0.0) * self.k
+
+    def _needs(self, dt):
+        b = self.behavior
+        self.hunger = min(1.0, self.hunger + dt / 2400.0)          # проголодается за ~40 мин
+        if b == "sleep":
+            self.energy = min(1.0, self.energy + dt / 90.0)
+        else:
+            cost = 1 / 1800.0 + (1 / 300.0 if (b in FAST or self.mode == "air") else 0.0)
+            self.energy = max(0.0, self.energy - dt * cost)
+        self.affection = max(0.0, self.affection - dt / 2400.0)
+        self.swat_t = max(0.0, self.swat_t - dt)
 
     def _track_cursor(self, dt, cursor):
         cx, cy = float(cursor[0]), float(cursor[1])
@@ -266,7 +416,7 @@ class CatBrain:
         self.cursor = (cx, cy)
 
     def _animate(self, dt):
-        excited = self.behavior in ("chase", "run", "explore") or self.mode != "surface"
+        excited = self.behavior in FAST or self.behavior in ("hunt", "hiss") or self.mode != "surface"
         self.tail += dt * (5.0 if excited else 2.0)
         self.breath += dt * 2.2
         self.squash = max(0.0, self.squash - dt * 3.5)
@@ -316,8 +466,31 @@ class CatBrain:
         self._react_to_keyboard(dt)
         self._react_to_cursor(dt)
 
-        if self.behavior == "chase":
+        self.halt = False
+        b = self.behavior
+        if b == "chase":
             self._chase_step()
+        elif b in TARGETED or b == "eat":
+            self._target_step(dt)
+        elif b == "zoomies":
+            self._zoomies_step(dt)
+        elif b == "flee":
+            self.dir = -1 if self.cursor[0] > self.x else 1
+        elif b == "tailchase":
+            self.phase += dt * 3.0
+            if int(self.t / 0.3) != int((self.t - dt) / 0.3):
+                self.dir *= -1
+        elif b in ("groom", "knead"):
+            self.phase += dt * 1.6
+            if b == "knead":
+                if int(self.t / 0.35) != int((self.t - dt) / 0.35):
+                    self._last_paw = 2 if self._last_paw == 1 else 1
+                    self.paw = self._last_paw
+                    self._paw_t = 0.2
+                self._note_t -= dt
+                if self._note_t <= 0:
+                    self._note_t = 0.9
+                    self._spawn("note", dx=12, dy=-22, life=1.6)
         if self.mode != "surface":
             return
 
@@ -351,7 +524,7 @@ class CatBrain:
         cont = [(o, so) for o, so in opts if (o.nx, o.ny) == (seg.nx, seg.ny)]
         corners = [(o, so) for o, so in opts if (o.nx, o.ny) != (seg.nx, seg.ny)]
         climb_pref = 1.0 if self.behavior in ("explore", "climb") else 0.35
-        if self.behavior == "chase":
+        if self.behavior in ("chase", "flee", "zoomies") or self.behavior in TARGETED:
             climb_pref = 0.0
 
         if cont:
@@ -392,6 +565,12 @@ class CatBrain:
             tx, ty = self.jump_plan
             self.jump_plan = None
             self._jump_to(tx, ty)
+            if self.pounce and self.target is not None and self.target.kind == "fly" \
+                    and self.rng.random() < 0.55:
+                self.target.dodge(self.x, self.y)
+            return
+        if self.queue and seg.is_floor:
+            self._set(*self.queue.pop(0))
             return
         if not seg.is_floor:
             tired = self.surface_time > 25
@@ -406,19 +585,59 @@ class CatBrain:
                 self._set("cling", rng.uniform(1, 3))
             return
 
-        if self.behavior == "sleep":
-            self._set("sit", rng.uniform(2, 4))
-            self.say("*зевает*", 1.2)
+        if self.behavior == "sleep":  # проснулся: потянуться и зевнуть
+            self._set("stretch", 1.8)
+            self.queue = [("yawn", 1.4), ("groom", rng.uniform(2, 4))]
+            return
+        if self.behavior == "eat":  # поел — умыться
+            self._set("groom", rng.uniform(3, 6))
+            return
+        if self.behavior == "tailchase":
+            self._set("sit", 1.5)
+            self.say("@_@", 1.2)
             return
         idle = self.activity.idle_seconds() if self.activity else 0.0
-        if idle > 120 and rng.random() < 0.6:
+        if (idle > 120 or self.energy < 0.15) and rng.random() < 0.6:
             self._set("sleep", rng.uniform(60, 240))
+            return
+
+        # игрушки и еда важнее прогулок
+        for toy in list(getattr(self.world, "toys", [])):
+            if not toy.alive:
+                continue
+            if toy.kind == "bowl" and self.hunger > 0.05:
+                self._start_target("go", toy, 25)
+                return
+            if toy.kind == "fly" and self.energy > 0.15 and rng.random() < 0.7:
+                self._start_target("hunt", toy, 20)
+                return
+            if toy.kind == "ball" and self.energy > 0.15 and rng.random() < 0.6:
+                self._start_target("play", toy, 25)
+                return
+
+        # потребности
+        if self.hunger > 0.75 and self.t > self._beg_timer:
+            self._beg_timer = self.t + rng.uniform(40, 90)
+            self.dir = 1 if self.cursor[0] >= self.x else -1
+            self._set("beg", 3.0)
+            self.say(rng.choice(["Мяу! Есть хочу", "Мяяяу…", "Покорми!"]), 2.5)
+            return
+        if self.affection < 0.25 and self.t > self._seek_timer:
+            self._seek_timer = self.t + rng.uniform(90, 180)
+            self._start_target("seek", None, 8)
             return
 
         # как настоящий Савва: наверху любит лежать буханкой и смотреть вниз
         loaf_w = 3.5 if seg.side == "top" else 1.0
-        options = [("loaf", loaf_w), ("sit", 3.0), ("walk", 4.0), ("run", 1.0), ("explore", 1.2), ("sleep", 0.35),
-                   ("jump", 2.5), ("stare", 0.8)]
+        tired = self.energy < 0.3
+        options = [("loaf", loaf_w), ("sit", 3.0), ("walk", 4.0), ("run", 0.4 if tired else 1.0),
+                   ("explore", 0.4 if tired else 1.2), ("sleep", 3.0 if tired else 0.35),
+                   ("jump", 1.0 if tired else 2.5), ("stare", 0.8),
+                   ("groom", 1.4), ("yawn", 1.2 if tired else 0.3), ("curious", 0.8)]
+        if self.energy > 0.6:
+            options += [("zoomies", 0.35), ("tailchase", 0.25)]
+        if self.affection > 0.6:
+            options.append(("knead", 0.5))
         hx, hy = self.head_world()
         if math.hypot(self.cursor[0] - hx, self.cursor[1] - hy) < 600 * self.k and self.t > self.chase_cooldown:
             options.append(("chase", 1.2))
@@ -448,6 +667,16 @@ class CatBrain:
         elif choice == "stare":
             self.dir = 1 if self.cursor[0] >= self.x else -1
             self._set("stare", rng.uniform(1.5, 3))
+        elif choice == "zoomies":
+            self.zoom_hops = rng.randint(1, 3)
+            self._set("zoomies", rng.uniform(2, 4))
+            self.say("Тыгыдык!", 1.0)
+        elif choice == "curious":
+            self.dir = 1 if self.cursor[0] >= self.x else -1
+            self._set("curious", rng.uniform(1.5, 3))
+        elif choice in ("groom", "yawn", "tailchase", "knead"):
+            dur = {"groom": (3, 7), "yawn": (1.3, 1.6), "tailchase": (2, 3.5), "knead": (3, 6)}[choice]
+            self._set(choice, rng.uniform(*dur))
         else:
             self._set("sit", rng.uniform(2, 6))
 
@@ -479,7 +708,7 @@ class CatBrain:
             self.btime = max(self.btime, 1.0)
 
     def _react_to_cursor(self, dt):
-        if self.behavior == "sleep" or self.t < self.startle_cooldown:
+        if self.behavior in ("sleep", "eat", "hiss", "crouch") or self.t < self.startle_cooldown:
             return
         hx, hy = self.head_world()
         dist = math.hypot(self.cursor[0] - hx, self.cursor[1] - hy)
@@ -511,6 +740,112 @@ class CatBrain:
             self._jump_to(cx, cy + SCRUFF * 0.4 * self.k, extra=10)
         else:
             self._set("stare", 2.0)
+
+    def _approach(self, tx: float, ty: float, stand_off: float) -> bool:
+        """Подойти к точке на полу так, чтобы стоять в stand_off единиц от неё.
+        True — уже на месте. Если точка на другом уровне — прыгнуть туда."""
+        k = self.k
+        seg = self.seg
+        s_t = seg.project(tx, seg.ay)
+        if abs(ty - self.y) < 8 * k and -5 <= s_t <= seg.length + 5:
+            side = 1 if self.x >= tx else -1
+            goal = tx + side * stand_off * k
+            gap = goal - self.x
+            if abs(gap) < 9 * k:
+                self.halt = True
+                self.dir = self.facing = -side
+                return True
+            self.dir = 1 if gap > 0 else -1
+            return False
+        dx, dy = tx - self.x, ty - self.y
+        if abs(dx) <= 700 * k and -430 * k <= dy <= 650 * k and self.t > self._jump_cd:
+            self._jump_cd = self.t + 2.0
+            self.resume = (self.behavior, max(3.0, self.btime))
+            side = 1 if self.x >= tx else -1
+            self.dir = self.facing = -side
+            self.jump_plan = (tx + side * stand_off * k, ty)
+            self._set("crouch", 0.35)
+            return False
+        self.halt = True
+        return False
+
+    def _target_step(self, dt):
+        b = self.behavior
+        k = self.k
+        toy = self.target
+        if b == "seek":  # соскучился: идёт к курсору и просит внимания
+            if abs(self.cursor[0] - self.x) < 60 * k:
+                self.dir = 1 if self.cursor[0] >= self.x else -1
+                self._set("sit", 3.0)
+                self.say(self.rng.choice(["Мр?", "Погладь меня", "Мяу!"]), 2.0)
+            else:
+                self.dir = 1 if self.cursor[0] > self.x else -1
+            return
+        if toy is None or not toy.alive:
+            self.target = None
+            if b == "eat":
+                self._set("groom", self.rng.uniform(3, 5))
+            else:
+                self._set("sit", 1.5)
+            return
+        if b == "go":
+            if toy.on_floor and self._approach(toy.x, toy.y, 50):
+                self._set("eat", 30)
+            elif not toy.on_floor:
+                self.halt = True
+        elif b == "eat":
+            self.halt = True
+            if abs(toy.y - self.y) > 8 * k or abs(toy.x - self.x) > 80 * k:
+                self._set("go", 10)
+                return
+            got = toy.eat(dt * 0.2)
+            self.hunger = max(0.0, self.hunger - got * 1.3)
+            if toy.food <= 0 or self.hunger <= 0.0:
+                self.love_until = self.t + 3.0
+                self.say(self.rng.choice(["Ням! Спасибо", "Вкусно!", "Мрр, ням"]), 1.8)
+                self._set("groom", self.rng.uniform(3, 6))
+        elif b == "play":
+            if not toy.on_floor:
+                self.halt = True
+                self.dir = 1 if toy.x >= self.x else -1
+                return
+            if self._approach(toy.x, toy.y, 34) and self.swat_t <= 0 and self.behavior == "play":
+                self.swat_t = 0.28
+                toy.hit(self.facing, self.rng.uniform(0.6, 1.2))
+                self.swats += 1
+                if self.rng.random() < 0.25:
+                    self.say(self.rng.choice(["Мяу!", "Хоп!", "Моё!"]), 0.8)
+                if self.swats >= self.rng.randint(4, 9):
+                    self.target = None
+                    self._set("sit", 2.0)
+                    self.happy_until = self.t + 1.5
+        elif b == "hunt":
+            dx = toy.x - self.x
+            above = self.y - toy.y
+            if abs(dx) > 170 * k:
+                self.dir = 1 if dx > 0 else -1
+                return
+            self.halt = True
+            self.dir = self.facing = 1 if dx >= 0 else -1
+            if 20 * k < above < 380 * k and abs(dx) < 260 * k and self.t > self._jump_cd:
+                self._jump_cd = self.t + 2.5
+                self.pounce = True
+                self.jump_plan = (toy.x, toy.y + 40 * k)
+                self._set("crouch", 0.45)
+
+    def _zoomies_step(self, dt):
+        self.zoom_t -= dt
+        if self.zoom_t > 0:
+            return
+        self.zoom_t = self.rng.uniform(0.5, 1.2)
+        r = self.rng.random()
+        if r < 0.35:
+            self.dir *= -1
+        elif r < 0.7 and self.zoom_hops > 0:
+            self.zoom_hops -= 1
+            self.resume = ("zoomies", max(1.5, self.btime))
+            self._start_air(self.dir * SPEED["zoomies"] * self.k * self.seg.tx,
+                            -self.rng.uniform(380, 620) * self.k, "jump", ignore=self.seg)
 
     def _plan_jump(self) -> bool:
         tgt = self.world.pick_jump(self.x, self.y, self.seg, self.k)
@@ -565,6 +900,15 @@ class CatBrain:
         x1, y1 = x0 + self.vx * dt, y0 + self.vy * dt
         world = self.world
 
+        toy = self.target
+        if self.pounce and toy is not None and getattr(toy, "kind", "") == "fly" and toy.alive:
+            hx, hy = self.head_world()
+            if math.hypot(toy.x - hx, toy.y - hy) < 42 * k:
+                toy.alive = False
+                self.target = None
+                self.pounce = False
+                self.love_until = self.t + 2.0
+                self.say(self.rng.choice(["Поймал!", "Цап!", "Моя!"]), 1.5)
         ignore = self.ignore_seg if self.t < self.ignore_until else None
         hit = world.cross_floor(x0, y0, x1, y1, ignore=ignore)
         if hit is not None:
@@ -619,7 +963,18 @@ class CatBrain:
         self.vx = self.vy = 0.0
         was_pounce = self.pounce
         self.pounce = False
-        if was_pounce:
+        if self.queue:
+            self._set(*self.queue.pop(0))
+            return
+        if self.resume is not None and not was_pounce:
+            self._set(*self.resume)
+            self.resume = None
+            return
+        self.resume = None
+        if was_pounce and self.target is not None and getattr(self.target, "kind", "") == "fly" \
+                and self.target.alive:
+            self._start_target("hunt", self.target, 12)  # промахнулся — ещё раз
+        elif was_pounce:
             self._set("sit", 1.5)
             self.happy_until = self.t + 1.2
         elif self.air_kind == "fall" and impact > 900 * self.k:
@@ -636,6 +991,16 @@ class CatBrain:
         self.swing += (target - self.swing) * min(1.0, dt * 7.0)
         self.phase += dt * (1.2 + min(3.0, abs(self.drag_vx) / 600.0))
         self.facing = 1
+        if abs(self.drag_vx) > 900:
+            sign = 1 if self.drag_vx > 0 else -1
+            if sign != self._last_swing_sign:
+                self._last_swing_sign = sign
+                self._shakes.append(self.t)
+                if sum(1 for t in self._shakes if self.t - t < 2.0) >= 5 and self.t > self.angry_until:
+                    self.angry_until = self.t + 5.0
+                    self.affection = max(0.0, self.affection - 0.15)
+                    self.say("Ш-ш-ш!", 1.5)
+                    self._spawn("anger", dx=16, dy=-26, life=1.2, still=True)
 
     # ---------------------------------------------------------------- частицы
     def _spawn(self, kind: str, dx: float = 0, dy: float = 0, life: float = 1.5, still: bool = False):
@@ -643,7 +1008,7 @@ class CatBrain:
         k = self.k
         if kind == "z":
             vx, vy = 14 * k * self.facing, -26 * k
-        elif kind == "heart":
+        elif kind in ("heart", "note"):
             vx, vy = self.rng.uniform(-12, 12) * k, -45 * k
         else:
             vx = vy = 0.0

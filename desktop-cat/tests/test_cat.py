@@ -222,3 +222,136 @@ def test_long_random_life_is_stable(windows):
         assert l - 1 <= b.x <= r + 1 and t - 1 <= b.y <= bot + 1, (b.x, b.y, b.mode)
     assert {"stand", "sit", "air"} <= kinds
     assert "top" in sides and "floor" in sides
+
+
+# ---------------------------------------------------------------- эмоции и занятия
+
+from savva.toys import Ball, Bowl, Fly  # noqa: E402
+
+
+def settle(windows, seed=1):
+    world, b = make_brain(seed)
+    build(world, windows)
+    b.spawn_drop(800, 900)
+    run(b, world, windows, 1.0)
+    return world, b
+
+
+def step_all(b, world, windows, seconds, cursor=(-5000, -5000)):
+    for i in range(int(seconds / 0.025)):
+        for t in list(world.toys):
+            t.step(0.025)
+            if not t.alive:
+                world.toys.remove(t)
+        b.tick(0.025, cursor)
+        if i % 10 == 0:
+            build(world, windows)
+            b.after_world_rebuild()
+
+
+def test_eats_from_bowl(windows):
+    world, b = settle(windows)
+    b.hunger = 0.9
+    bowl = Bowl(world, 1200, 900, b.k)
+    world.toys.append(bowl)
+    b.notice_toy(bowl)
+    seen = set()
+    for _ in range(40):
+        step_all(b, world, windows, 0.5)
+        seen.add(b.behavior)
+    assert "eat" in seen
+    assert b.hunger < 0.3 and bowl.food < 0.5  # наелся — остаток может оставить
+
+
+def test_plays_with_ball(windows):
+    world, b = settle(windows)
+    ball = Ball(world, 1100, 900, b.k, rng=random.Random(2))
+    world.toys.append(ball)
+    b.notice_toy(ball)
+    step_all(b, world, windows, 12)
+    assert b.swats >= 1 or b.behavior != "play"
+    assert ball.on_floor
+
+
+def test_hunts_and_catches_fly(windows):
+    caught = 0
+    for seed in range(6):
+        world, b = settle(windows, seed)
+        b.energy = 1.0
+        fly = Fly(world, b.x + 120, b.y - 150, b.k, rng=random.Random(seed))
+        world.toys.append(fly)
+        b.notice_toy(fly)
+        pounced = False
+        for _ in range(int(25 / 0.025)):
+            fly.retarget = 1.0  # пусть висит почти на месте
+            fly.tx, fly.ty = b.x + 100, b.y - 140
+            step_all(b, world, windows, 0.025)
+            pounced = pounced or b.pounce
+            if not fly.alive:
+                caught += 1
+                break
+        assert pounced
+    assert caught >= 1
+
+
+def test_too_much_petting_makes_angry(windows):
+    world, b = settle(windows)
+    for _ in range(6):
+        b.pet()
+        b.tick(0.025, (0, 0))
+    assert b.pose().mood == "angry"
+    assert b.bubble == "Хватит!"
+
+
+def test_shaking_makes_him_hiss(windows):
+    world, b = settle(windows)
+    b.start_drag()
+    x = 500
+    for i in range(80):
+        x += 60 if (i // 4) % 2 == 0 else -60
+        b.tick(0.025, (x, 400))
+    assert b.t < b.angry_until and b.bubble == "Ш-ш-ш!"
+
+
+def test_wakes_up_with_stretch_and_yawn(windows):
+    world, b = settle(windows)
+    b._set("sleep", 0.1)
+    seen = []
+    for _ in range(200):
+        b.tick(0.025, (-9999, -9999))
+        if not seen or seen[-1] != b.behavior:
+            seen.append(b.behavior)
+    assert seen[:3] == ["sleep", "stretch", "yawn"], seen
+
+
+def test_hungry_cat_begs(windows):
+    world, b = settle(windows)
+    b.hunger = 0.95
+    b._beg_timer = 0
+    b._set("sit", 0.01)
+    b.tick(0.025, (100, 100))
+    assert b.behavior == "beg" and b.pose().mood == "sad"
+
+
+def test_long_life_with_toys_is_stable(windows):
+    rng = random.Random(9)
+    windows.update({1: (200, 300, 900, 800), 2: (1000, 150, 1700, 700)})
+    world, b = make_brain(seed=4)
+    build(world, windows)
+    b.spawn_drop(900, 40)
+    behaviors = set()
+    for step in range(int(900 / 0.025)):
+        if step % 1200 == 0:
+            kind = rng.choice([Ball, Fly, Bowl])
+            world.toys.append(kind(world, rng.randint(100, 1800), rng.randint(100, 900), b.k, rng=rng))
+            b.notice_toy(world.toys[-1])
+        if step % 3000 == 0:
+            b.hunger = rng.random()
+            b.energy = rng.random()
+            b.affection = rng.random()
+        step_all(b, world, windows, 0.025, cursor=(rng.randint(0, 1920), rng.randint(0, 1040)))
+        behaviors.add(b.behavior)
+        b.pose()
+        l, t, r, bot = world.bounds
+        assert l - 1 <= b.x <= r + 1 and t - 1 <= b.y <= bot + 1
+    assert len(behaviors) >= 14, behaviors

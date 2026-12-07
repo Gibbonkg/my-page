@@ -47,7 +47,7 @@ PALETTES: dict[str, Palette] = {
 
 @dataclass
 class Pose:
-    kind: str = "stand"        # stand | sit | type | loaf | sleep | air | fall | dangle
+    kind: str = "stand"        # stand | sit | type | groom | loaf | stretch | sleep | air | fall | dangle
     phase: float = 0.0         # фаза шага 0..1
     stride: float = 0.0        # амплитуда шага 0..1 (0 — стоит на месте)
     tail: float = 0.0          # фаза покачивания хвоста, радианы
@@ -62,6 +62,13 @@ class Pose:
     squash: float = 0.0        # сплющивание при приземлении 0..1
     breath: float = 0.0        # фаза дыхания (сон)
     wide_eyes: bool = False    # испуг/азарт: зрачки-точки
+    mood: str = ""             # angry | love | sleepy | sad | smug | curious
+    tilt: float = 0.0          # наклон головы, градусы
+    yawn: float = 0.0          # зевок 0..1
+    tongue: bool = False       # язычок наружу (умывается)
+    head_down: float = 0.0     # голова опущена к миске 0..1
+    puff: float = 0.0          # распушился (злится) 0..1
+    swat: float = 0.0          # stand: передняя лапа поднята для удара 0..1
 
 
 # ---------------------------------------------------------------- helpers
@@ -131,6 +138,11 @@ def _patch(p: QPainter, pal: Palette, cx: float, cy: float, k: float = 1.0):
     _shape(p, path, pal.patch, pal, outline=False)
 
 
+def _ink(pal: Palette) -> str:
+    """Цвет черт морды: на тёмной шерсти контур не видно — берём светлый."""
+    return "#A9A9B8" if QColor(pal.fur).lightness() < 80 else pal.outline
+
+
 def _lerp(a, b, t):
     return a + (b - a) * t
 
@@ -147,7 +159,20 @@ def _dark(color: str, factor: int = 115) -> QColor:
 
 def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
               r: float = 22.0, sleeping: bool = False):
+    if pose.tilt:
+        p.save()
+        p.translate(cx, cy)
+        p.rotate(pose.tilt)
+        p.translate(-cx, -cy)
+        _draw_head(p, cx, cy, pose, pal, r, sleeping)
+        p.restore()
+    else:
+        _draw_head(p, cx, cy, pose, pal, r, sleeping)
+
+
+def _draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette, r: float, sleeping: bool):
     k = r / 22.0
+    ink = _ink(pal)
     # --- уши
     eb = max(0.0, min(1.0, pose.ears_back))
     for side in (-1, 1):
@@ -197,15 +222,24 @@ def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
             arc = QPainterPath(QPointF(ex - 5.5 * k, ey))
             arc.quadTo(QPointF(ex, ey + 4.5 * k), QPointF(ex + 5.5 * k, ey))
             p.setBrush(Qt.NoBrush)
-            p.setPen(_pen(pal.outline, 2.2 * k))
+            p.setPen(_pen(ink, 2.2 * k))
             p.drawPath(arc)
             continue
         if pose.happy:
             arc = QPainterPath(QPointF(ex - 5.5 * k, ey + 2 * k))
             arc.quadTo(QPointF(ex, ey - 5 * k), QPointF(ex + 5.5 * k, ey + 2 * k))
             p.setBrush(Qt.NoBrush)
-            p.setPen(_pen(pal.outline, 2.4 * k))
+            p.setPen(_pen(ink, 2.4 * k))
             p.drawPath(arc)
+            continue
+        if pose.mood == "love":
+            p.save()
+            p.translate(ex, ey + 3.5 * k)
+            heart = heart_path(8.5 * k)
+            p.setPen(_pen(pal.outline, 1.4 * k))
+            p.setBrush(QColor("#FF4F7B"))
+            p.drawPath(heart)
+            p.restore()
             continue
         p.save()
         p.translate(ex, ey)
@@ -218,12 +252,43 @@ def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
         p.setBrush(QColor("#15110E"))
         if pose.wide_eyes:
             p.drawPath(_ellipse(ox, oy, 2.0 * k, 2.4 * k))
+        elif pose.mood == "angry":
+            p.drawPath(_ellipse(ox, oy, 1.4 * k, 4.8 * k))
+        elif pose.mood == "sad":
+            p.drawPath(_ellipse(ox, oy, 3.8 * k, 4.8 * k))
         else:
             p.drawPath(_ellipse(ox, oy, 3.1 * k, 4.6 * k))
         p.setBrush(QColor("#FFFFFF"))
         p.drawPath(_ellipse(ox - 1.8 * k, oy - 2.6 * k, 1.8 * k, 1.8 * k))
         p.drawPath(_ellipse(ox + 1.9 * k, oy + 1.8 * k, 0.9 * k, 0.9 * k))
+        lid = {"sleepy": 0.55, "smug": 0.42, "angry": 0.34}.get(pose.mood, 0.0)
+        if lid:
+            slope = 0.4 * -side if pose.mood == "angry" else 0.0
+            base = -7.6 * k + 15.2 * k * lid
+            y_l, y_r = base + slope * -8 * k, base + slope * 8 * k
+            p.save()
+            p.setClipPath(_ellipse(0, 0, 6.6 * k, 7.6 * k))
+            lid_path = QPainterPath(QPointF(-8 * k, -9 * k))
+            lid_path.lineTo(QPointF(8 * k, -9 * k))
+            lid_path.lineTo(QPointF(8 * k, y_r))
+            lid_path.lineTo(QPointF(-8 * k, y_l))
+            lid_path.closeSubpath()
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(pal.fur))
+            p.drawPath(lid_path)
+            p.restore()
+            p.setPen(_pen(pal.outline, 2.0 * k))
+            p.drawLine(QPointF(-6.4 * k, y_l), QPointF(6.4 * k, y_r))
         p.restore()
+
+    # --- брови (злость / грусть)
+    if pose.mood in ("angry", "sad") and not sleeping:
+        p.setPen(_pen(ink, 2.2 * k))
+        for side in (-1, 1):
+            ex = cx + side * 9 * k
+            outer_y, inner_y = (-13.5, -9.5) if pose.mood == "angry" else (-10.5, -14.5)
+            p.drawLine(QPointF(ex + side * 6 * k, cy + outer_y * k),
+                       QPointF(ex - side * 4 * k, cy + inner_y * k))
 
     # --- носик и рот
     nose = QPainterPath(QPointF(cx - 2.8 * k, cy + 5.0 * k))
@@ -234,7 +299,17 @@ def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
     p.setBrush(QColor(pal.nose))
     p.drawPath(nose)
 
-    if pose.mouth == "open":
+    if pose.yawn > 0.05:
+        y = max(0.0, min(1.0, pose.yawn))
+        mouth = _ellipse(cx, cy + (11 + 3 * y) * k, 4.2 * k, (3 + 6 * y) * k)
+        _shape(p, mouth, "#6B1F2A", pal)
+        p.save()
+        p.setClipPath(mouth)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#F37B8E"))
+        p.drawPath(_ellipse(cx, cy + (15 + 6 * y) * k, 3.6 * k, 3.0 * k))
+        p.restore()
+    elif pose.mouth == "open":
         mouth = _ellipse(cx, cy + 11.5 * k, 3.4 * k, 3.8 * k)
         _shape(p, mouth, "#6B1F2A", pal)
         p.save()
@@ -243,13 +318,24 @@ def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
         p.setBrush(QColor("#F37B8E"))
         p.drawPath(_ellipse(cx, cy + 14.5 * k, 3.0 * k, 2.2 * k))
         p.restore()
+        if pose.mood == "angry":  # клычки
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#FFFFFF"))
+            for side in (-1, 1):
+                fang = QPainterPath(QPointF(cx + side * 2.6 * k, cy + 8.6 * k))
+                fang.lineTo(QPointF(cx + side * 0.8 * k, cy + 8.6 * k))
+                fang.lineTo(QPointF(cx + side * 1.8 * k, cy + 11.6 * k))
+                fang.closeSubpath()
+                p.drawPath(fang)
     elif pose.mouth == "smile":
         m = QPainterPath(QPointF(cx - 4.2 * k, cy + 9.6 * k))
         m.quadTo(QPointF(cx - 2.0 * k, cy + 11.6 * k), QPointF(cx, cy + 7.8 * k))
         m.quadTo(QPointF(cx + 2.0 * k, cy + 11.6 * k), QPointF(cx + 4.2 * k, cy + 9.6 * k))
         p.setBrush(Qt.NoBrush)
-        p.setPen(_pen(pal.outline, 1.5 * k))
+        p.setPen(_pen(ink, 1.5 * k))
         p.drawPath(m)
+    if pose.tongue:
+        _shape(p, _ellipse(cx + 1 * k, cy + 11.5 * k, 2.4 * k, 3.0 * k), "#F37B8E", pal)
 
     # --- усы
     wc = QColor("#D8D8E0") if QColor(pal.fur).lightness() < 80 else QColor(pal.outline)
@@ -270,15 +356,21 @@ def _draw_stand(p: QPainter, pose: Pose, pal: Palette):
     bob = -abs(math.sin(ph)) * 1.6 * amp
     far = _dark(pal.fur, 112)
 
-    # хвост трубой с завитком
+    puff = max(0.0, min(1.0, pose.puff))
+    arch = -6 * puff
+    # хвост трубой с завитком (распушается, когда злится)
     s = math.sin(pose.tail) * 4.0
-    _limb(p, [(-34, -46 + bob), (-50, -50), (-58, -64 + s * 0.3), (-56, -80 + s * 0.6),
-              (-47 + s, -88)], 8.5, pal.fur, pal)
+    _limb(p, [(-34, -46 + bob + arch), (-50, -50), (-58, -64 + s * 0.3), (-56, -80 + s * 0.6),
+              (-47 + s, -88)], 8.5 * (1 + 0.9 * puff), pal.fur, pal)
 
     # лапы: диагональная походка
     legs = [(-26, 0.0, far, True), (22, math.pi, far, False),
             (-19, math.pi, pal.fur, True), (29, 0.0, pal.fur, False)]
     for hx, off, col, back in legs:
+        if hx == 29 and pose.swat > 0:  # замах лапой
+            w = pose.swat
+            _limb(p, [(hx, -38 + bob), (hx + 16, -32 - 6 * w), (hx + 31, -22 - 12 * w)], 10.5, col, pal)
+            continue
         swing = math.sin(ph + off) * 12 * amp
         lift = max(0.0, math.cos(ph + off)) * 6 * amp
         foot = (hx + swing, -(5.5 + OL) - lift)
@@ -287,7 +379,7 @@ def _draw_stand(p: QPainter, pose: Pose, pal: Palette):
 
     p.save()
     p.translate(0, bob)
-    body = _ellipse(0, -42, 40, 19)
+    body = _ellipse(0, -42 + arch, 40, 19 + 4 * puff)
     _shape(p, body, pal.fur, pal)
     p.save()
     p.setClipPath(body)
@@ -297,7 +389,8 @@ def _draw_stand(p: QPainter, pose: Pose, pal: Palette):
     p.restore()
     _stripes(p, body, [[(-24, -62), (-21, -49)], [(-11, -63), (-9, -48)], [(2, -63), (3, -50)]], pal)
     _patch(p, pal, 33, -38)
-    draw_head(p, 38, -64, pose, pal)
+    hd = max(0.0, min(1.0, pose.head_down))
+    draw_head(p, _lerp(38, 50, hd), _lerp(-64, -36, hd), pose, pal)
     p.restore()
 
 
@@ -322,6 +415,8 @@ def _draw_sit(p: QPainter, pose: Pose, pal: Palette):
 
     # передние лапы
     for idx, (x, col) in enumerate(((7, far), (16, pal.fur)), start=1):
+        if pose.kind == "groom" and idx == 2:
+            continue  # эта лапа у мордочки, рисуем после головы
         if pose.kind == "type" and pose.paw == idx:
             pts = [(x, -36), (x + 7, -22), (x + 14, -25)]
         else:
@@ -333,6 +428,30 @@ def _draw_sit(p: QPainter, pose: Pose, pal: Palette):
     _limb(p, [(-24, -12), (-30, -5), (-14, -2.5), (10, -3), (24, -7 + s), (28, -14 + s)], 8, pal.fur, pal)
 
     draw_head(p, 12, -70, pose, pal)
+    if pose.kind == "groom":
+        osc = math.sin(pose.phase * 2 * math.pi) * 4
+        _limb(p, [(16, -36), (30, -46), (24 + osc * 0.5, -58 + osc)], 10, pal.fur, pal)
+
+
+def _draw_stretch(p: QPainter, pose: Pose, pal: Palette):
+    """Потягушки: передние лапы вперёд, попа вверх."""
+    far = _dark(pal.fur, 112)
+    s = math.sin(pose.tail) * 3.0
+    _limb(p, [(-30, -56), (-42, -70), (-40, -88 + s), (-31, -97)], 8.5, pal.fur, pal)
+    _limb(p, [(-30, -50), (-32, -28), (-31, -(5.5 + OL))], 10.5, far, pal)
+    _limb(p, [(-21, -50), (-22, -28), (-21, -(5.5 + OL))], 10.5, pal.fur, pal)
+    _limb(p, [(14, -24), (34, -12), (52, -(5.5 + OL))], 10, far, pal)
+    body = _ellipse(-4, -40, 36, 16, rot=22)
+    _shape(p, body, pal.fur, pal)
+    p.save()
+    p.setClipPath(body)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(pal.belly))
+    p.drawPath(_ellipse(2, -28, 26, 8, rot=22))
+    p.restore()
+    _stripes(p, body, [[(-26, -60), (-20, -50)], [(-14, -54), (-9, -44)], [(-2, -48), (2, -38)]], pal)
+    _limb(p, [(22, -22), (42, -10), (62, -(5.5 + OL))], 10, pal.fur, pal)
+    draw_head(p, 32, -24, pose, pal, r=21)
 
 
 def _draw_sleep(p: QPainter, pose: Pose, pal: Palette):
@@ -439,12 +558,14 @@ def draw_cat(p: QPainter, pose: Pose, pal: Palette):
         sq = max(0.0, min(1.0, pose.squash))
         p.scale(1 + 0.16 * sq, 1 - 0.24 * sq)
     kind = pose.kind
-    if kind in ("sit", "type"):
+    if kind in ("sit", "type", "groom"):
         _draw_sit(p, pose, pal)
     elif kind == "sleep":
         _draw_sleep(p, pose, pal)
     elif kind == "loaf":
         _draw_loaf(p, pose, pal)
+    elif kind == "stretch":
+        _draw_stretch(p, pose, pal)
     elif kind == "air":
         _draw_air(p, pose, pal, scared=False)
     elif kind == "fall":

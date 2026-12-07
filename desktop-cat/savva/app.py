@@ -17,7 +17,8 @@ from . import win32  # noqa: E402
 from .activity import Activity  # noqa: E402
 from .art import PALETTES, Pose, draw_head  # noqa: E402
 from .brain import CatBrain  # noqa: E402
-from .window import CatWindow  # noqa: E402
+from .toys import Ball, Bowl, Fly  # noqa: E402
+from .window import CatWindow, ToyWindow  # noqa: E402
 from .world import World  # noqa: E402
 
 TICK_MS = 25
@@ -48,6 +49,7 @@ class DesktopCats:
         self.world = World()
         self.activity = Activity()
         self.cats: list[CatWindow] = []
+        self.toy_windows: list[ToyWindow] = []
         self.hidden_for_fullscreen = False
         self._last = time.perf_counter()
         self._acc_world = 0.0
@@ -115,6 +117,18 @@ class DesktopCats:
             self._acc_top = 0.0
             for c in self.cats:
                 c.keep_on_top()
+            for tw in self.toy_windows:
+                tw.keep_on_top()
+
+        for tw in list(self.toy_windows):
+            tw.toy.step(min(dt, 0.05))
+            if not tw.toy.alive:
+                self.toy_windows.remove(tw)
+                if tw.toy in self.world.toys:
+                    self.world.toys.remove(tw.toy)
+                tw.close()
+            elif not self.hidden_for_fullscreen:
+                tw.sync()
 
         for c in list(self.cats):
             try:
@@ -132,8 +146,8 @@ class DesktopCats:
             full = False
         if full != self.hidden_for_fullscreen:
             self.hidden_for_fullscreen = full
-            for c in self.cats:
-                c.setVisible(not full)
+            for w in self.cats + self.toy_windows:
+                w.setVisible(not full)
 
     # ------------------------------------------------------------ котики
     def add_cat(self, palette: str | None = None, save: bool = True, at_cursor: bool = False):
@@ -173,6 +187,41 @@ class DesktopCats:
         for i, c in enumerate(self.cats):
             c.brain.spawn_drop(x + (i - len(self.cats) / 2) * 60 * self.k, t + 30)
 
+    # ------------------------------------------------------------ игрушки и еда
+    def _add_toy(self, toy):
+        if sum(1 for t in self.world.toys if t.kind == toy.kind) >= 3:
+            return
+        self.world.toys.append(toy)
+        tw = ToyWindow(toy)
+        self.toy_windows.append(tw)
+        tw.sync()
+        tw.show()
+        tw.keep_on_top()
+        for c in self.cats:
+            c.brain.notice_toy(toy)
+
+    def give_ball(self):
+        pos = QCursor.pos()
+        ball = Ball(self.world, pos.x(), pos.y(), self.k)
+        ball.vx = random.choice((-1, 1)) * 250 * self.k
+        self._add_toy(ball)
+
+    def release_fly(self):
+        pos = QCursor.pos()
+        self._add_toy(Fly(self.world, pos.x(), pos.y() - 40 * self.k, self.k))
+
+    def put_bowl(self):
+        """Поставить миску на пол рядом с первым котом (или под курсором)."""
+        x = QCursor.pos().x()
+        y = self.world.bounds[1] + 40
+        cat = next((c.brain for c in self.cats if c.brain.mode == "surface" and c.brain.seg
+                    and c.brain.seg.is_floor), None)
+        if cat is not None:
+            l, t, r, b = self.world.bounds
+            x = max(l + 60 * self.k, min(r - 60 * self.k, cat.x + cat.facing * 110 * self.k))
+            y = cat.y - 60 * self.k
+        self._add_toy(Bowl(self.world, x, y, self.k))
+
     def set_size(self, name: str):
         self.size_name = name
         self.settings.setValue("size", name)
@@ -198,8 +247,14 @@ class DesktopCats:
         menu.clear()
         targets = [win] if win else self.cats
 
+        for c in targets[:4]:
+            info = menu.addAction(f"{c.pal.title}: {c.brain.status()}")
+            info.setEnabled(False)
+        menu.addSeparator()
         menu.addAction("Позвать котиков к курсору", self.summon)
-        menu.addAction("Покормить", lambda: [c.brain.feed() for c in targets])
+        menu.addAction("Насыпать корм в миску", self.put_bowl)
+        menu.addAction("Дать клубок", self.give_ball)
+        menu.addAction("Запустить муху", self.release_fly)
         menu.addAction("Уложить спать", lambda: [c.brain.go_sleep() for c in targets])
         menu.addSeparator()
 
@@ -232,8 +287,8 @@ class DesktopCats:
         self.activity.stop()
         if self.tray:
             self.tray.hide()
-        for c in self.cats:
-            c.close()
+        for w in self.cats + self.toy_windows:
+            w.close()
         self.qapp.quit()
 
 
