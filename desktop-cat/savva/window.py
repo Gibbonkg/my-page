@@ -25,7 +25,7 @@ class CatWindow(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.brain = brain
-        self.palette_name = palette if palette in PALETTES else "ginger"
+        self.palette_name = palette if palette in PALETTES else "savva"
         self.pal = PALETTES[self.palette_name]
         self.on_menu = on_menu
         self._press = None

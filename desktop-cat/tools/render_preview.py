@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QImage, QPainter  # noqa: E402
 
-from ryzhik.art import PALETTES, Pose, draw_cat, heart_path  # noqa: E402
+from savva.art import PALETTES, Pose, draw_cat, heart_path  # noqa: E402
 
 POSES = [
     ("стоит", Pose("stand", look=(0.6, -0.3))),
@@ -19,6 +19,7 @@ POSES = [
     ("сидит", Pose("sit", look=(-0.4, 0.2))),
     ("печатает", Pose("type", paw=2, look=(0.3, 0.8))),
     ("довольный", Pose("sit", happy=True, mouth="open")),
+    ("буханка", Pose("loaf", look=(-0.5, 0.4))),
     ("спит", Pose("sleep")),
     ("прыжок", Pose("air", vy=-0.8)),
     ("падает", Pose("fall", phase=0.3)),

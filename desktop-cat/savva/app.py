@@ -26,7 +26,7 @@ SIZES = {"small": ("Маленький", 0.6), "medium": ("Средний", 0.85
 MAX_CATS = 8
 
 
-def make_icon(palette: str = "ginger") -> QIcon:
+def make_icon(palette: str = "savva") -> QIcon:
     pm = QPixmap(64, 64)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -41,7 +41,7 @@ def make_icon(palette: str = "ginger") -> QIcon:
 class DesktopCats:
     def __init__(self, qapp: QApplication):
         self.qapp = qapp
-        self.settings = QSettings("Ryzhik", "DesktopCat")
+        self.settings = QSettings("Savva", "DesktopCat")
         self.size_name = str(self.settings.value("size", "medium"))
         if self.size_name not in SIZES:
             self.size_name = "medium"
@@ -55,14 +55,14 @@ class DesktopCats:
         self._acc_top = 0.0
 
         self.refresh_world()
-        saved = str(self.settings.value("cats", "ginger"))
-        for name in [n for n in saved.split(",") if n in PALETTES][:MAX_CATS] or ["ginger"]:
+        saved = str(self.settings.value("cats", "savva"))
+        for name in [n for n in saved.split(",") if n in PALETTES][:MAX_CATS] or ["savva"]:
             self.add_cat(name, save=False)
 
         self.tray = None
         if QSystemTrayIcon.isSystemTrayAvailable():
             self.tray = QSystemTrayIcon(make_icon(), qapp)
-            self.tray.setToolTip("Рыжик — котик на рабочем столе")
+            self.tray.setToolTip("Савва — котик на рабочем столе")
             self.tray_menu = QMenu()
             self.tray_menu.aboutToShow.connect(lambda: self._fill_menu(self.tray_menu, None))
             self.tray.setContextMenu(self.tray_menu)
@@ -240,11 +240,11 @@ class DesktopCats:
 def main():
     qapp = QApplication(sys.argv)
     qapp.setQuitOnLastWindowClosed(False)
-    qapp.setApplicationName("Ryzhik")
+    qapp.setApplicationName("Savva")
 
-    lock = QLockFile(os.path.join(QDir.tempPath(), "ryzhik-desktop-cat.lock"))
+    lock = QLockFile(os.path.join(QDir.tempPath(), "savva-desktop-cat.lock"))
     if not lock.tryLock(100):
-        print("Рыжик уже запущен (иконка в трее).")
+        print("Савва уже запущен (иконка в трее).")
         return 0
 
     app = DesktopCats(qapp)  # noqa: F841 — держим ссылку

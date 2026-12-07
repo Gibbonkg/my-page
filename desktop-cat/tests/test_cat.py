@@ -11,9 +11,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import pytest  # noqa: E402
 
-from ryzhik import brain as brain_mod  # noqa: E402
-from ryzhik.brain import CatBrain  # noqa: E402
-from ryzhik.world import World, subtract  # noqa: E402
+from savva import brain as brain_mod  # noqa: E402
+from savva.brain import CatBrain  # noqa: E402
+from savva.world import World, subtract  # noqa: E402
 
 SCREEN = (0, 0, 1920, 1040)
 

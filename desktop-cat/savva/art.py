@@ -29,9 +29,14 @@ class Palette:
     eye: str
     inner_ear: str = "#F4A3B5"
     nose: str = "#F0889E"
+    muzzle: str | None = None   # цвет мордочки (None — как живот)
+    patch: str | None = None    # пятнышко на груди
 
 
 PALETTES: dict[str, Palette] = {
+    # Савва: угольно-чёрный, жёлто-зелёные глаза, белое пятнышко на груди
+    "savva": Palette("savva", "Савва", "#24242C", "#24242C", "#24242C", "#050507", "#C6D43C",
+                     inner_ear="#B86A7C", nose="#3A3038", muzzle="#2E2E37", patch="#F4F1EA"),
     "ginger": Palette("ginger", "Рыжий", "#F5A443", "#D9762A", "#FFF4E3", "#4A2A12", "#8BC34A"),
     "grey": Palette("grey", "Серый", "#A7B0BA", "#7B848E", "#F3F5F7", "#2C333B", "#F2B134"),
     "black": Palette("black", "Чёрный", "#3D3D48", "#30303A", "#5C5C69", "#111116", "#E9D84F",
@@ -42,7 +47,7 @@ PALETTES: dict[str, Palette] = {
 
 @dataclass
 class Pose:
-    kind: str = "stand"        # stand | sit | type | sleep | air | fall | dangle
+    kind: str = "stand"        # stand | sit | type | loaf | sleep | air | fall | dangle
     phase: float = 0.0         # фаза шага 0..1
     stride: float = 0.0        # амплитуда шага 0..1 (0 — стоит на месте)
     tail: float = 0.0          # фаза покачивания хвоста, радианы
@@ -118,6 +123,14 @@ def _stripes(p: QPainter, clip: QPainterPath, strokes, pal: Palette, width=4.5):
     p.restore()
 
 
+def _patch(p: QPainter, pal: Palette, cx: float, cy: float, k: float = 1.0):
+    """Белое пятнышко на груди (у Саввы)."""
+    if not pal.patch:
+        return
+    path = _ellipse(cx, cy, 3.6 * k, 4.6 * k).united(_ellipse(cx + 1.6 * k, cy + 3.4 * k, 2.4 * k, 2.6 * k))
+    _shape(p, path, pal.patch, pal, outline=False)
+
+
 def _lerp(a, b, t):
     return a + (b - a) * t
 
@@ -168,7 +181,7 @@ def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
     # --- мордочка
     muzzle = _ellipse(cx - 5 * k, cy + 9 * k, 8 * k, 6 * k).united(
         _ellipse(cx + 5 * k, cy + 9 * k, 8 * k, 6 * k))
-    _shape(p, muzzle, pal.belly, pal, outline=False)
+    _shape(p, muzzle, pal.muzzle or pal.belly, pal, outline=False)
     blush = QColor("#FF7F9A")
     blush.setAlpha(90)
     p.setPen(Qt.NoPen)
@@ -239,7 +252,7 @@ def draw_head(p: QPainter, cx: float, cy: float, pose: Pose, pal: Palette,
         p.drawPath(m)
 
     # --- усы
-    wc = QColor(pal.outline)
+    wc = QColor("#D8D8E0") if QColor(pal.fur).lightness() < 80 else QColor(pal.outline)
     wc.setAlpha(170)
     p.setPen(_pen(wc, 1.0 * k))
     for side in (-1, 1):
@@ -283,6 +296,7 @@ def _draw_stand(p: QPainter, pose: Pose, pal: Palette):
     p.drawPath(_ellipse(6, -29, 28, 9))
     p.restore()
     _stripes(p, body, [[(-24, -62), (-21, -49)], [(-11, -63), (-9, -48)], [(2, -63), (3, -50)]], pal)
+    _patch(p, pal, 33, -38)
     draw_head(p, 38, -64, pose, pal)
     p.restore()
 
@@ -298,6 +312,7 @@ def _draw_sit(p: QPainter, pose: Pose, pal: Palette):
     p.drawPath(_ellipse(9, -40, 10, 18, rot=12))
     p.restore()
     _stripes(p, body, [[(-21, -50), (-12, -48)], [(-22, -38), (-12, -37)]], pal)
+    _patch(p, pal, 12, -41)
 
     # бедро и задняя лапка
     haunch = _ellipse(-11, -18, 17, 15)
@@ -329,6 +344,21 @@ def _draw_sleep(p: QPainter, pose: Pose, pal: Palette):
     _shape(p, _ellipse(40, -6, 8, 5), pal.fur, pal)
     sp = Pose(**{**pose.__dict__, "ears_back": 0.25, "mouth": "none"})
     draw_head(p, 24, -24, sp, pal, r=20, sleeping=True)
+
+
+def _draw_loaf(p: QPainter, pose: Pose, pal: Palette):
+    """«Буханка»: лежит, лапки поджаты, голова поднята, смотрит по сторонам."""
+    br = 1.0 + 0.025 * math.sin(pose.breath)
+    s = math.sin(pose.tail) * 3.0
+    _limb(p, [(-34, -12), (-46, -6 + s), (-56, -4 + s), (-64, -8 + s)], 8, pal.fur, pal)
+    body = _ellipse(-4, -21 * br, 37, 21 * br)
+    _shape(p, body, pal.fur, pal)
+    _stripes(p, body, [[(-26, -40), (-22, -27)], [(-13, -42), (-11, -29)], [(0, -41), (0, -30)]], pal)
+    far = _dark(pal.fur, 112)
+    _shape(p, _ellipse(30, -5.5, 9, 5.5), far, pal)
+    _shape(p, _ellipse(40, -5.5, 9, 5.5), pal.fur, pal)
+    _patch(p, pal, 27, -20)
+    draw_head(p, 26, -40, pose, pal, r=21)
 
 
 def _draw_air(p: QPainter, pose: Pose, pal: Palette, scared: bool):
@@ -413,6 +443,8 @@ def draw_cat(p: QPainter, pose: Pose, pal: Palette):
         _draw_sit(p, pose, pal)
     elif kind == "sleep":
         _draw_sleep(p, pose, pal)
+    elif kind == "loaf":
+        _draw_loaf(p, pose, pal)
     elif kind == "air":
         _draw_air(p, pose, pal, scared=False)
     elif kind == "fall":

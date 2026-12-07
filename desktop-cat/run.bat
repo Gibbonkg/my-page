@@ -1,5 +1,5 @@
 @echo off
-rem Ryzhik - desktop cat. First run creates .venv and installs dependencies.
+rem Savva - desktop cat. First run creates .venv and installs dependencies.
 cd /d "%~dp0"
 where py >nul 2>nul
 if errorlevel 1 (

@@ -21,7 +21,7 @@ SPEED = {              # условных единиц в секунду (× k =
 MOVING = set(SPEED)
 STRIDE = 46.0          # длина шага в условных единицах (для анимации лап)
 HEAD = {               # где голова в локальных координатах позы
-    "stand": (38, -64), "sit": (12, -70), "type": (12, -70), "sleep": (24, -24),
+    "stand": (38, -64), "sit": (12, -70), "type": (12, -70), "sleep": (24, -24), "loaf": (26, -40),
     "air": (38, -62), "fall": (26, -66), "dangle": (0, -80),
 }
 SCRUFF = 98            # шкирка над лапами, единиц (за неё держим кота)
@@ -187,6 +187,8 @@ class CatBrain:
                 return "type"
             if b == "sleep":
                 return "sleep"
+            if b == "loaf":
+                return "loaf"
             if b in ("sit", "pet", "stare"):
                 return "sit"
         return "stand"
@@ -413,7 +415,9 @@ class CatBrain:
             self._set("sleep", rng.uniform(60, 240))
             return
 
-        options = [("sit", 3.0), ("walk", 4.0), ("run", 1.0), ("explore", 1.2), ("sleep", 0.35),
+        # как настоящий Савва: наверху любит лежать буханкой и смотреть вниз
+        loaf_w = 3.5 if seg.side == "top" else 1.0
+        options = [("loaf", loaf_w), ("sit", 3.0), ("walk", 4.0), ("run", 1.0), ("explore", 1.2), ("sleep", 0.35),
                    ("jump", 2.5), ("stare", 0.8)]
         hx, hy = self.head_world()
         if math.hypot(self.cursor[0] - hx, self.cursor[1] - hy) < 600 * self.k and self.t > self.chase_cooldown:
@@ -437,6 +441,8 @@ class CatBrain:
             self._set(choice, rng.uniform(*dur))
         elif choice == "sleep":
             self._set("sleep", rng.uniform(20, 70))
+        elif choice == "loaf":
+            self._set("loaf", rng.uniform(6, 25))
         elif choice == "chase":
             self._set("chase", rng.uniform(3, 6))
         elif choice == "stare":
@@ -467,7 +473,7 @@ class CatBrain:
         if not on_floor:
             return
         rate = act.typing_rate()
-        if rate >= 1.5 and self.behavior in ("sit", "walk", "pet", "stare", "land"):
+        if rate >= 1.5 and self.behavior in ("sit", "walk", "pet", "stare", "land", "loaf"):
             self._set("type", 1.5)
         elif self.behavior == "type" and rate >= 0.5:
             self.btime = max(self.btime, 1.0)

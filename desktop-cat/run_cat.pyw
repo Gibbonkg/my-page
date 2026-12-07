@@ -4,6 +4,6 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from ryzhik.app import main  # noqa: E402
+from savva.app import main  # noqa: E402
 
 sys.exit(main())

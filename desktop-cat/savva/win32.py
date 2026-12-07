@@ -171,7 +171,7 @@ else:  # не Windows: заглушки
 # ---------------------------------------------------------------- автозапуск
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-APP_NAME = "Ryzhik"
+APP_NAME = "Savva"
 
 
 def _launch_command() -> str:
