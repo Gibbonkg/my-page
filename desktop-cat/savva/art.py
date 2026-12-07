@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QTransform
+from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF, QTransform
 
 OL = 2.6  # толщина контура
 
@@ -118,6 +118,88 @@ def _limb(p: QPainter, pts, width: float, fill, pal: Palette):
     p.drawPath(path)
     p.setPen(_pen(fill, width))
     p.drawPath(path)
+
+
+def _taper(pts, w0: float, w1: float, n: int = 18) -> QPainterPath:
+    """Сужающаяся «лапа» по гладкой кривой: толщина w0 в начале, w1 в конце."""
+    path = _smooth(pts)
+    left, right = [], []
+    for i in range(n + 1):
+        t = i / n
+        pt = path.pointAtPercent(t)
+        a = math.radians(path.angleAtPercent(t))
+        dx, dy = math.cos(a), -math.sin(a)
+        nx, ny = -dy, dx
+        hw = (w0 + (w1 - w0) * t) / 2
+        left.append(QPointF(pt.x() + nx * hw, pt.y() + ny * hw))
+        right.append(QPointF(pt.x() - nx * hw, pt.y() - ny * hw))
+    out = QPainterPath()
+    out.addPolygon(QPolygonF(left + right[::-1]))
+    out.closeSubpath()
+    p0, p1 = path.pointAtPercent(0), path.pointAtPercent(1)
+    return out.united(_ellipse(p0.x(), p0.y(), w0 / 2, w0 / 2)).united(_ellipse(p1.x(), p1.y(), w1 / 2, w1 / 2))
+
+
+PAW_W = 9.5
+
+
+def _paw_ry(w: float = PAW_W) -> float:
+    return w * 0.5
+
+
+def ground_y(lift: float = 0.0, w: float = PAW_W) -> float:
+    """Центр ступни, стоящей на земле (с учётом толщины контура)."""
+    return -(_paw_ry(w) + OL / 2) - lift
+
+
+def _leg(pts, w_top: float, w_bot: float, fwd: float = 1.0, paw_w: float = PAW_W) -> QPainterPath:
+    """Нога целиком: сужается от бедра/плеча к ступне, внизу — овальная подушечка."""
+    fx, fy = pts[-1]
+    return _taper(pts, w_top, w_bot).united(_ellipse(fx + 2.0 * fwd, fy, paw_w * 0.8, _paw_ry(paw_w)))
+
+
+def _toes(p: QPainter, pal: Palette, pts_list, fwd: float = 1.0, paw_w: float = PAW_W):
+    """Пальчики: две короткие чёрточки на передней части каждой ступни."""
+    ink = QColor(_ink(pal))
+    ink.setAlpha(190)
+    p.setPen(_pen(ink, 1.1))
+    ry = _paw_ry(paw_w)
+    for fx, fy in pts_list:
+        cx = fx + 2.0 * fwd
+        for off in (0.12, 0.5):
+            x = cx + fwd * paw_w * 0.8 * off
+            p.drawLine(QPointF(x, fy + ry * 0.05), QPointF(x, fy + ry * 0.75))
+
+
+def _contour(p: QPainter, pal: Palette, pts, width: float = 2.0, alpha: int = 150):
+    """Тонкая внутренняя линия (бедро на фоне тела)."""
+    c = QColor(pal.outline)
+    c.setAlpha(alpha)
+    p.setBrush(Qt.NoBrush)
+    p.setPen(_pen(c, width))
+    p.drawPath(_smooth(pts))
+
+
+def _fill(p: QPainter, path: QPainterPath, color):
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPath(path)
+
+
+def _outline(p: QPainter, path: QPainterPath, pal: Palette):
+    """Контур рисуем ПОСЛЕ полосок и живота — чтобы они его не перекрывали."""
+    p.setBrush(Qt.NoBrush)
+    p.setPen(_pen(pal.outline, OL))
+    p.drawPath(path)
+
+
+def _belly(p: QPainter, body: QPainterPath, path: QPainterPath, pal: Palette):
+    p.save()
+    p.setClipPath(body)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(pal.belly))
+    p.drawPath(path)
+    p.restore()
 
 
 def _stripes(p: QPainter, clip: QPainterPath, strokes, pal: Palette, width=4.5):
@@ -355,102 +437,140 @@ def _draw_stand(p: QPainter, pose: Pose, pal: Palette):
     amp = pose.stride
     bob = -abs(math.sin(ph)) * 1.6 * amp
     far = _dark(pal.fur, 112)
-
     puff = max(0.0, min(1.0, pose.puff))
-    arch = -6 * puff
-    # хвост трубой с завитком (распушается, когда злится)
-    s = math.sin(pose.tail) * 4.0
-    _limb(p, [(-34, -46 + bob + arch), (-50, -50), (-58, -64 + s * 0.3), (-56, -80 + s * 0.6),
-              (-47 + s, -88)], 8.5 * (1 + 0.9 * puff), pal.fur, pal)
+    top = -41 + bob - 6 * puff            # высота бёдер/плеч
 
-    # лапы: диагональная походка
-    legs = [(-26, 0.0, far, True), (22, math.pi, far, False),
-            (-19, math.pi, pal.fur, True), (29, 0.0, pal.fur, False)]
-    for hx, off, col, back in legs:
-        if hx == 29 and pose.swat > 0:  # замах лапой
-            w = pose.swat
-            _limb(p, [(hx, -38 + bob), (hx + 16, -32 - 6 * w), (hx + 31, -22 - 12 * w)], 10.5, col, pal)
-            continue
+    def step(hx, off, back):
         swing = math.sin(ph + off) * 12 * amp
         lift = max(0.0, math.cos(ph + off)) * 6 * amp
-        foot = (hx + swing, -(5.5 + OL) - lift)
-        knee = (hx + swing * 0.45 + (-5 if back else 1), -20 - lift * 0.5)
-        _limb(p, [(hx, -38 + bob), knee, foot], 10.5, col, pal)
+        foot = (hx + swing, ground_y(lift))
+        if back:   # задняя: бедро → скакательный сустав назад → ступня
+            knee = (hx - 6 + swing * 0.5, -21 - lift * 0.4)
+            return [(hx, top), knee, foot], 15.0, 8.0
+        knee = (hx + 1 + swing * 0.5, -20 - lift * 0.4)
+        return [(hx, top), knee, foot], 12.0, 8.0
 
-    p.save()
-    p.translate(0, bob)
-    body = _ellipse(0, -42 + arch, 40, 19 + 4 * puff)
-    _shape(p, body, pal.fur, pal)
-    p.save()
-    p.setClipPath(body)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(pal.belly))
-    p.drawPath(_ellipse(6, -29, 28, 9))
-    p.restore()
-    _stripes(p, body, [[(-24, -62), (-21, -49)], [(-11, -63), (-9, -48)], [(2, -63), (3, -50)]], pal)
-    _patch(p, pal, 33, -38)
+    # дальние лапы — темнее и позади
+    far_feet = []
+    far_shape = QPainterPath()
+    for hx, off, back in ((-27, 0.0, True), (21, math.pi, False)):
+        pts, w0, w1 = step(hx, off, back)
+        far_shape = far_shape.united(_leg(pts, w0, w1))
+        far_feet.append(pts[-1])
+    far_shape = far_shape.united(_ellipse(-25, top + 1, 13, 14))
+    _shape(p, far_shape.simplified(), far, pal)
+    _toes(p, pal, far_feet)
+
+    # хвост трубой с завитком (распушается, когда злится)
+    s = math.sin(pose.tail) * 4.0
+    _limb(p, [(-34, top - 4), (-50, -50), (-58, -64 + s * 0.3), (-56, -80 + s * 0.6),
+              (-47 + s, -88)], 8.5 * (1 + 0.9 * puff), pal.fur, pal)
+
+    # тело, бедро и ближние лапы — один силуэт с общим контуром
+    body = _ellipse(0, top - 1, 40, 19 + 4 * puff)
+    sil = QPainterPath(body)
+    thigh = _ellipse(-20, top + 2, 14, 16)
+    sil = sil.united(thigh)
+    pts, w0, w1 = step(-20, math.pi, True)
+    sil = sil.united(_leg(pts, w0, w1))
+    near_feet = [pts[-1]]
+    if pose.swat > 0:  # замах передней лапой
+        w = pose.swat
+        fpts = [(28, top), (44, top + 6 - 6 * w), (58, top + 16 - 14 * w)]
+        sil = sil.united(_leg(fpts, 12, 8.5))
+        swat_paw = fpts[-1]
+    else:
+        fpts, w0, w1 = step(28, 0.0, False)
+        sil = sil.united(_leg(fpts, w0, w1))
+        near_feet.append(fpts[-1])
+        swat_paw = None
+    sil = sil.simplified()
+    _fill(p, sil, pal.fur)
+    _belly(p, body, _ellipse(6, top + 12, 28, 9), pal)
+    _stripes(p, body, [[(-24, top - 20), (-21, top - 7)], [(-11, top - 21), (-9, top - 6)],
+                       [(2, top - 21), (3, top - 8)]], pal)
+    _contour(p, pal, [(-31, top + 10), (-30, top - 4), (-18, top - 12), (-8, top - 4)])
+    _outline(p, sil, pal)
+    _toes(p, pal, near_feet)
+    if swat_paw:
+        _toes(p, pal, [swat_paw])
+    _patch(p, pal, 33, top + 4)
     hd = max(0.0, min(1.0, pose.head_down))
-    draw_head(p, _lerp(38, 50, hd), _lerp(-64, -36, hd), pose, pal)
-    p.restore()
+    draw_head(p, _lerp(38, 50, hd), _lerp(top - 23, -36, hd), pose, pal)
 
 
 def _draw_sit(p: QPainter, pose: Pose, pal: Palette):
     far = _dark(pal.fur, 112)
+    gy = ground_y()
+
+    def front(x, raised):
+        if raised:
+            return [(x, -38), (x + 8, -25), (x + 15, -28)]
+        return [(x, -38), (x + 0.5, -20), (x + 1.5, gy)]
+
+    typing = pose.kind == "type"
+    # дальняя передняя лапа
+    fpts = front(7, typing and pose.paw == 1)
+    _shape(p, _leg(fpts, 11, 8), far, pal)
+    _toes(p, pal, [fpts[-1]])
+
+    # силуэт: тело + бедро + задняя ступня + ближняя передняя лапа
     body = _ellipse(-2, -40, 19, 26, rot=12)
-    _shape(p, body, pal.fur, pal)
-    p.save()
-    p.setClipPath(body)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(pal.belly))
-    p.drawPath(_ellipse(9, -40, 10, 18, rot=12))
-    p.restore()
-    _stripes(p, body, [[(-21, -50), (-12, -48)], [(-22, -38), (-12, -37)]], pal)
-    _patch(p, pal, 12, -41)
-
-    # бедро и задняя лапка
     haunch = _ellipse(-11, -18, 17, 15)
-    _shape(p, haunch, pal.fur, pal)
+    back_paw = (3, gy)
+    sil = body.united(haunch).united(_ellipse(back_paw[0] + 2, back_paw[1], PAW_W * 0.85, _paw_ry()))
+    near = near_leg = None
+    if pose.kind != "groom":
+        near = front(16, typing and pose.paw == 2)
+        near_leg = _leg(near, 12, 8.5)
+        sil = sil.united(near_leg)
+    sil = sil.simplified()
+    _fill(p, sil, pal.fur)
+    _belly(p, body, _ellipse(9, -40, 10, 18, rot=12), pal)
+    _stripes(p, body, [[(-21, -50), (-12, -48)], [(-22, -38), (-12, -37)]], pal)
     _stripes(p, haunch, [[(-24, -24), (-16, -20)], [(-25, -14), (-17, -12)]], pal, width=3.5)
-    _shape(p, _ellipse(4, -4.5, 8, 4.5), pal.fur, pal)
-
-    # передние лапы
-    for idx, (x, col) in enumerate(((7, far), (16, pal.fur)), start=1):
-        if pose.kind == "groom" and idx == 2:
-            continue  # эта лапа у мордочки, рисуем после головы
-        if pose.kind == "type" and pose.paw == idx:
-            pts = [(x, -36), (x + 7, -22), (x + 14, -25)]
+    _contour(p, pal, [(-26, -12), (-24, -27), (-12, -33), (0, -26), (2, -14)])
+    _patch(p, pal, 12, -41)
+    if near_leg is not None:  # передняя лапа стоит перед грудкой: своя заливка и внутренний контур
+        _fill(p, near_leg, pal.fur)
+        if typing and pose.paw == 2:
+            _contour(p, pal, [(10.5, -34), (17, -22), (22, -21)], width=2.2, alpha=220)
         else:
-            pts = [(x, -36), (x + 0.5, -20), (x + 1.5, -(5.5 + OL))]
-        _limb(p, pts, 10, col, pal)
+            _contour(p, pal, [(10.2, -33), (10.6, -20), (11.4, -9)], width=2.2, alpha=220)
+    _outline(p, sil, pal)
+    _toes(p, pal, [back_paw] + ([near[-1]] if near else []))
 
     # хвост, обёрнутый вокруг лап
     s = math.sin(pose.tail) * 3.0
     _limb(p, [(-24, -12), (-30, -5), (-14, -2.5), (10, -3), (24, -7 + s), (28, -14 + s)], 8, pal.fur, pal)
 
     draw_head(p, 12, -70, pose, pal)
-    if pose.kind == "groom":
+    if pose.kind == "groom":  # лапка у мордочки — поверх головы
         osc = math.sin(pose.phase * 2 * math.pi) * 4
-        _limb(p, [(16, -36), (30, -46), (24 + osc * 0.5, -58 + osc)], 10, pal.fur, pal)
+        gpts = [(16, -38), (30, -47), (24 + osc * 0.5, -58 + osc)]
+        _shape(p, _leg(gpts, 12, 8.5, fwd=-1), pal.fur, pal)
 
 
 def _draw_stretch(p: QPainter, pose: Pose, pal: Palette):
     """Потягушки: передние лапы вперёд, попа вверх."""
     far = _dark(pal.fur, 112)
+    gy = ground_y()
     s = math.sin(pose.tail) * 3.0
+    far_hind = [(-30, -52), (-34, -28), (-32, gy)]
+    far_front = [(14, -26), (34, -12), (52, gy)]
+    _shape(p, _leg(far_hind, 15, 8).united(_leg(far_front, 11, 8)), far, pal)
+    _toes(p, pal, [far_hind[-1], far_front[-1]])
     _limb(p, [(-30, -56), (-42, -70), (-40, -88 + s), (-31, -97)], 8.5, pal.fur, pal)
-    _limb(p, [(-30, -50), (-32, -28), (-31, -(5.5 + OL))], 10.5, far, pal)
-    _limb(p, [(-21, -50), (-22, -28), (-21, -(5.5 + OL))], 10.5, pal.fur, pal)
-    _limb(p, [(14, -24), (34, -12), (52, -(5.5 + OL))], 10, far, pal)
     body = _ellipse(-4, -40, 36, 16, rot=22)
-    _shape(p, body, pal.fur, pal)
-    p.save()
-    p.setClipPath(body)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(pal.belly))
-    p.drawPath(_ellipse(2, -28, 26, 8, rot=22))
-    p.restore()
+    near_hind = [(-21, -52), (-25, -28), (-22, gy)]
+    near_front = [(22, -24), (42, -11), (62, gy)]
+    sil = body.united(_ellipse(-22, -50, 13, 14)).united(_leg(near_hind, 15, 8)).united(_leg(near_front, 12, 8.5))
+    sil = sil.simplified()
+    _fill(p, sil, pal.fur)
+    _belly(p, body, _ellipse(2, -28, 26, 8, rot=22), pal)
     _stripes(p, body, [[(-26, -60), (-20, -50)], [(-14, -54), (-9, -44)], [(-2, -48), (2, -38)]], pal)
-    _limb(p, [(22, -22), (42, -10), (62, -(5.5 + OL))], 10, pal.fur, pal)
+    _outline(p, sil, pal)
+    _toes(p, pal, [near_hind[-1], near_front[-1]])
     draw_head(p, 32, -24, pose, pal, r=21)
 
 
@@ -493,32 +613,48 @@ def _draw_air(p: QPainter, pose: Pose, pal: Palette, scared: bool):
 
     s = math.sin(pose.tail) * 6
     if scared:
-        tail = [(-34, -46), (-52, -56), (-60, -76 + s), (-54, -92)]
+        tail = [(-30, -46), (-50, -56), (-60, -76 + s), (-54, -92)]
     else:
         tail = [(-36, -44), (-56, -46), (-74, -52 + s)]
+
+    if scared:   # растопырился
+        far_legs = [((-20, -42), (-44, -64 + fl), True), ((22, -42), (42, -66 - fl), False)]
+        near_legs = [((-16, -40), (-44, -18 - fl), True), ((26, -40), (48, -20 + fl), False)]
+    else:        # взлёт: лапы вытянуты; падение: лапы вниз, готов приземлиться
+        far_legs = [((-26, -40), _lerp2((-50, -34), (-32, -10), t), True),
+                    ((22, -40), _lerp2((46, -52), (32, -10), t), False)]
+        near_legs = [((-20, -40), _lerp2((-54, -28), (-26, -8), t), True),
+                     ((28, -40), _lerp2((54, -46), (40, -8), t), False)]
+
+    def leg(hip, foot, back):
+        mid = _lerp2(hip, foot, 0.5)
+        bend = (mid[0] - 4, mid[1] + 3) if back else (mid[0] + 1, mid[1] + 2)
+        fwd = 1.0 if foot[0] >= hip[0] else -1.0
+        return [hip, bend, foot], (15.0 if back else 12.0), 8.0, fwd
+
+    fs = QPainterPath()
+    ffeet = []
+    for hip, foot, back in far_legs:
+        pts, w0, w1, fwd = leg(hip, foot, back)
+        fs = fs.united(_leg(pts, w0, w1, fwd))
+        ffeet.append((foot, fwd))
+    _shape(p, fs.simplified(), far, pal)
     _limb(p, tail, 8.5, pal.fur, pal)
 
-    if scared:
-        legs = [((-22, -42), (-46, -64 + fl), far), ((24, -42), (44, -66 - fl), far),
-                ((-18, -40), (-46, -20 - fl), pal.fur), ((28, -40), (50, -22 + fl), pal.fur)]
-    else:
-        legs = [((-26, -40), _lerp2((-50, -34), (-32, -12), t), far),
-                ((22, -40), _lerp2((46, -52), (32, -14), t), far),
-                ((-20, -40), _lerp2((-54, -28), (-26, -10), t), pal.fur),
-                ((28, -40), _lerp2((54, -46), (40, -12), t), pal.fur)]
-    for hip, foot, col in legs:
-        mid = _lerp2(hip, foot, 0.5)
-        _limb(p, [hip, (mid[0], mid[1] + 3), foot], 10, col, pal)
-
     body = _ellipse(0, -42, 41 if not scared else 34, 18 if not scared else 22)
-    _shape(p, body, pal.fur, pal)
-    p.save()
-    p.setClipPath(body)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(pal.belly))
-    p.drawPath(_ellipse(6, -29, 28, 9))
-    p.restore()
+    sil = QPainterPath(body)
+    nfeet = []
+    for hip, foot, back in near_legs:
+        pts, w0, w1, fwd = leg(hip, foot, back)
+        sil = sil.united(_leg(pts, w0, w1, fwd))
+        nfeet.append((foot, fwd))
+    sil = sil.simplified()
+    _fill(p, sil, pal.fur)
+    _belly(p, body, _ellipse(6, -29, 28, 9), pal)
     _stripes(p, body, [[(-24, -62), (-21, -49)], [(-11, -63), (-9, -48)], [(2, -63), (3, -50)]], pal)
+    _outline(p, sil, pal)
+    for foot, fwd in ffeet + nfeet:
+        _toes(p, pal, [foot], fwd=fwd)
     hp = Pose(**{**pose.__dict__})
     if scared:
         hp.wide_eyes, hp.mouth, hp.ears_back = True, "open", 1.0
@@ -534,19 +670,18 @@ def _draw_dangle(p: QPainter, pose: Pose, pal: Palette):
     p.translate(0, 98)
     sw = math.sin(pose.phase * 2 * math.pi) * 3
     s = math.sin(pose.tail) * 5
+    far_hind = [(-7, -34), (-8 - sw * 0.5, -18), (-9 - sw, -6)]
+    far_front = [(-9, -62), (-11 + sw * 0.4, -50), (-12 + sw * 0.6, -40)]
+    _shape(p, _leg(far_hind, 13, 8, fwd=0).united(_leg(far_front, 11, 8, fwd=0)), far, pal)
     _limb(p, [(0, -26), (3, -10), (1 + s * 0.5, 4), (-5 + s, 10)], 8, pal.fur, pal)
-    _limb(p, [(-7, -32), (-8 - sw * 0.5, -18), (-9 - sw, -(5.5 + OL))], 10, far, pal)
-    _limb(p, [(7, -32), (8 + sw * 0.5, -18), (9 + sw, -(5.5 + OL))], 10, pal.fur, pal)
     body = _ellipse(0, -46, 16.5, 25)
-    _shape(p, body, pal.fur, pal)
-    p.save()
-    p.setClipPath(body)
-    p.setPen(Qt.NoPen)
-    p.setBrush(QColor(pal.belly))
-    p.drawPath(_ellipse(0, -42, 9, 18))
-    p.restore()
-    _limb(p, [(-9, -60), (-11 + sw * 0.4, -48), (-12 + sw * 0.6, -38)], 9.5, far, pal)
-    _limb(p, [(9, -60), (11 - sw * 0.4, -48), (12 - sw * 0.6, -38)], 9.5, pal.fur, pal)
+    near_hind = [(7, -34), (8 + sw * 0.5, -18), (9 + sw, -6)]
+    near_front = [(9, -62), (11 - sw * 0.4, -50), (12 - sw * 0.6, -40)]
+    sil = body.united(_leg(near_hind, 13, 8, fwd=0)).united(_leg(near_front, 11, 8, fwd=0)).simplified()
+    _fill(p, sil, pal.fur)
+    _belly(p, body, _ellipse(0, -42, 9, 18), pal)
+    _patch(p, pal, 0, -56)
+    _outline(p, sil, pal)
     draw_head(p, 0, -80, pose, pal)
     p.restore()
 
